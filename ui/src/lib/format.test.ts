@@ -12,6 +12,7 @@ import {
   isAutoRecommendable,
   paramsWithActiveLabel,
   releaseDateLabel,
+  resetTimeLabel,
   roughFitLabel,
   speedTier,
   timeAgo,
@@ -94,6 +95,30 @@ describe("releaseDateLabel", () => {
 
   it("formats a full timestamp the same way", () => {
     expect(releaseDateLabel("2024-07-23T00:00:00.000Z")).toBe("Jul 2024");
+  });
+});
+
+describe("resetTimeLabel", () => {
+  it("reads '' for a missing or unparseable instant", () => {
+    expect(resetTimeLabel(undefined)).toBe("");
+    expect(resetTimeLabel(null)).toBe("");
+    expect(resetTimeLabel("not-a-date")).toBe("");
+  });
+
+  it("formats a UTC instant as a date and a time", () => {
+    expect(resetTimeLabel("2026-12-01T00:00:00Z", "UTC")).toBe("Dec 1, 12:00 AM");
+  });
+
+  it("uses the French locale when the UI language is French", async () => {
+    await i18n.changeLanguage("fr");
+    expect(resetTimeLabel("2026-12-01T00:00:00Z", "UTC")).toContain("déc.");
+  });
+
+  it("renders the instant in the user's own zone, not as the raw UTC clock", () => {
+    // 00:00 UTC is the previous day in any negative-offset zone, so a label
+    // that ignored the zone would still say "Dec 1".
+    const west = resetTimeLabel("2026-12-01T00:00:00Z", "America/Los_Angeles");
+    expect(west).toContain("Nov 30");
   });
 });
 

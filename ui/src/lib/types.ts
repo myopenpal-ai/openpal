@@ -795,7 +795,18 @@ export type ChatEvent =
     }
   /** One notice line for the streaming reply — see
    * `ChatMessage.injectionNotices`. */
-  | { type: "injectionNotice"; data: { notice: InjectionNotice } };
+  | { type: "injectionNotice"; data: { notice: InjectionNotice } }
+  /** This cloud reply was served by a model other than the one asked for
+   * (the backend's `X-OpenPal-Downgraded` header). Emitted once, with the
+   * first chunk of the reply, so the notice can render before any text —
+   * see `store.cloudDowngrades`. `reason` is the header value verbatim and
+   * may be one this build doesn't know; `servedModelId` is the stream's own
+   * `model` field, or `null` when the backend didn't send one (then
+   * `SERVED_CLOUD_MODEL_BY_REASON` supplies the id). */
+  | {
+      type: "cloudDowngraded";
+      data: { reason: string; servedModelId: string | null };
+    };
 
 /** A conversation's task type — selects which curated sampling defaults
  * apply (see `ModelSpec.taskDefaults` and `GENERAL_TASK_SAMPLING_DEFAULTS`).
@@ -1623,6 +1634,11 @@ export interface ParentalConfigInput {
 export interface Quota {
   used: number;
   limit: number;
+  /** When the backend next resets this quota, ISO-8601 UTC. Optional and
+   * additive: sent only once the backend knows its own reset instant, so an
+   * older response simply omits it. Shown by the downgraded-model notice only
+   * while it is in the future. Mirrors Rust `Quota.resets_at`. */
+  resetsAt?: string;
 }
 
 export interface Account {

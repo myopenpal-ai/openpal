@@ -8,7 +8,7 @@ import SettingsSheet, {
   YourDataSection,
 } from "./SettingsSheet";
 import { useStore } from "../state/store";
-import type { AppInfo, PluginInfo, Settings } from "../lib/types";
+import type { Account, AppInfo, PluginInfo, Settings } from "../lib/types";
 
 const {
   updateSettings,
@@ -887,6 +887,47 @@ describe("YourDataSection", () => {
     expect(screen.getByRole("checkbox", { name: "Skills" })).not.toHaveAttribute(
       "aria-describedby",
     );
+  });
+
+  // The cloud disclosure's permanent home (issue #149). Its sentence is
+  // published copy owned by the privacy workstream, so both halves of the gate
+  // are tested here: nothing to disclose for a local-only window, and nothing
+  // to say until the sentence exists.
+  describe("the cloud disclosure", () => {
+    const entitled: Account = {
+      email: "a@example.com",
+      tier: "pro",
+      capabilities: ["cloud-models"],
+    };
+    const RETENTION_KEY = "chatView.cloudBeta.retention";
+
+    afterEach(() => {
+      i18n.addResource("en", "translation", RETENTION_KEY, "");
+      useStore.setState({ account: null });
+    });
+
+    it("is absent while the retention sentence doesn't exist yet", async () => {
+      estimateExportSize.mockResolvedValue(MB);
+      useStore.setState({ account: entitled });
+      render(<YourDataSection />);
+      expect(screen.queryByText("Cloud chat is in beta.")).toBeNull();
+    });
+
+    it("is absent for a window that can't use cloud models", async () => {
+      i18n.addResource("en", "translation", RETENTION_KEY, "Cloud replies are kept for 30 days.");
+      estimateExportSize.mockResolvedValue(MB);
+      render(<YourDataSection />);
+      expect(screen.queryByText("Cloud chat is in beta.")).toBeNull();
+    });
+
+    it("names the beta state and states the retention once both apply", async () => {
+      i18n.addResource("en", "translation", RETENTION_KEY, "Cloud replies are kept for 30 days.");
+      estimateExportSize.mockResolvedValue(MB);
+      useStore.setState({ account: entitled });
+      render(<YourDataSection />);
+      expect(screen.getByText("Cloud chat is in beta.")).toBeInTheDocument();
+      expect(screen.getByText("Cloud replies are kept for 30 days.")).toBeInTheDocument();
+    });
   });
 
   it("disables Export data… with every box unticked", async () => {

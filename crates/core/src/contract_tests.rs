@@ -280,12 +280,29 @@ struct Stub {
 
 impl Stub {
     async fn serving(verb: &str, route: &str, status: u16, content_type: &str, body: &str) -> Self {
+        Self::serving_with(verb, route, status, content_type, body, &[]).await
+    }
+
+    /// [`Stub::serving`] plus response headers — the only way to exercise a
+    /// signal that lives outside the body (today, the downgrade
+    /// announcement).
+    async fn serving_with(
+        verb: &str,
+        route: &str,
+        status: u16,
+        content_type: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> Self {
         let server = MockServer::start().await;
+        let mut response =
+            ResponseTemplate::new(status).set_body_raw(body.to_string(), content_type);
+        for (name, value) in headers {
+            response = response.insert_header(*name, *value);
+        }
         Mock::given(method(verb))
             .and(path(route.to_string()))
-            .respond_with(
-                ResponseTemplate::new(status).set_body_raw(body.to_string(), content_type),
-            )
+            .respond_with(response)
             .mount(&server)
             .await;
         let base = account::test_support::TestApiBase::point_at(&server.uri()).await;
@@ -409,6 +426,7 @@ async fn replay_session_poll(entry: &Entry) -> Result<(), String> {
                 Some(Quota {
                     used: 37,
                     limit: 500,
+                    resets_at: None,
                 }),
             );
         }
@@ -492,6 +510,10 @@ async fn replay_account(entry: &Entry) -> Result<(), String> {
                 Some(Quota {
                     used: 37,
                     limit: 500,
+                    // The fixture predates the field; when the backend starts
+                    // sending `resetsAt` this becomes `Some("…")` in the same
+                    // paired change that re-vendors it.
+                    resets_at: None,
                 }),
             );
         }
@@ -629,6 +651,12 @@ async fn replay_sse(entry: &Entry) -> Result<(), String> {
             assert_eq!(streamed_tokens(&events), "Hello from the fake cloud.");
             assert_eq!(streamed_reasoning(&events), "");
             assert_done_stats(&events, 5, 31.5);
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, ChatEvent::CloudDowngraded { .. })),
+                "a response without the header must not announce a downgrade",
+            );
         }
         "v1/chat_stream_reasoning.sse" => {
             result.map_err(|e| format!("reasoning stream failed: {e}"))?;
@@ -659,6 +687,75 @@ async fn replay_sse(entry: &Entry) -> Result<(), String> {
         other => return Err(format!("unexpected SSE fixture {other}")),
     }
     Ok(())
+}
+
+/// The downgrade announcement, end to end: the bare header alone must reach
+/// the UI as the first event of the turn, without changing a byte of what the
+/// reply or the request does.
+///
+/// The frozen fixtures carry no `model` field, so the event names no served id
+/// and the UI uses its reason mapping — the state a backend that only sends
+/// the header is in. `serving_with` is the only header surface the contract
+/// has; a fixture-level header assertion doesn't exist yet.
+#[tokio::test]
+async fn downgrade_header_announces_the_served_model() {
+    let stub = Stub::serving_with(
+        "POST",
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        &fixture("v1/chat_stream.sse"),
+        &[("X-OpenPal-Downgraded", "pro-daily-cap")],
+    )
+    .await;
+
+    let (result, events) = run_chat_stream().await;
+    assert_chat_request(&stub.only_request().await);
+    result.expect("downgraded stream failed");
+
+    assert!(
+        matches!(
+            &events[0],
+            ChatEvent::CloudDowngraded { reason, served_model_id }
+                if reason == "pro-daily-cap" && served_model_id.is_none()
+        ),
+        "the notice must be the first event, got {events:?}",
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, ChatEvent::CloudDowngraded { .. }))
+            .count(),
+        1,
+        "one notice per reply, not one per chunk",
+    );
+    assert_eq!(streamed_tokens(&events), "Hello from the fake cloud.");
+    assert_done_stats(&events, 5, 31.5);
+}
+
+/// A header a proxy blanked out is not an announcement: the notice is only
+/// shown for a reason the backend actually named.
+#[tokio::test]
+async fn blank_downgrade_header_is_ignored() {
+    let stub = Stub::serving_with(
+        "POST",
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        &fixture("v1/chat_stream.sse"),
+        &[("X-OpenPal-Downgraded", "   ")],
+    )
+    .await;
+
+    let (result, events) = run_chat_stream().await;
+    assert_chat_request(&stub.only_request().await);
+    result.expect("plain stream failed");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ChatEvent::CloudDowngraded { .. })),
+        "got {events:?}",
+    );
 }
 
 /// The outbound side of `chat_stream`: bearer, model, `stream`, and the whole

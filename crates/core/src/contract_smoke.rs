@@ -311,6 +311,7 @@ async fn run(client: &reqwest::Client, base: &str, version: &str) {
         quota: Some(Quota {
             used: 37,
             limit: 500,
+            resets_at: None,
         }),
     };
 

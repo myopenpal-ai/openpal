@@ -33,7 +33,7 @@ import {
   type ModelSort,
 } from "../lib/modelList";
 import type { CloudModelInfo, FitLevel, HfFile, HfListing, ModelInfo } from "../lib/types";
-import { cloudModelsAvailable, useStore } from "../state/store";
+import { activeChatBackend, cloudModelsAvailable, useStore } from "../state/store";
 
 /** Marks models that can read images you attach (vision/multimodal). */
 const ImageIcon = () => (
@@ -336,8 +336,11 @@ function CloudModelCard({
   const useCloudModel = useStore((s) => s.useCloudModel);
   const signIn = useStore((s) => s.signIn);
   const goToChat = useStore((s) => s.goToChat);
+  // `inUse` is about the backend actually serving replies, not the stored
+  // preference: a signed-out window chats locally, so no cloud card is in use.
   const inUse =
-    settings?.chatBackend === "cloud" && settings.selectedCloudModelId === model.id;
+    activeChatBackend(settings, account) === "cloud" &&
+    settings?.selectedCloudModelId === model.id;
 
   return (
     <article className={`model-card${entitled ? "" : " model-card-dim"}`}>

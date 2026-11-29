@@ -116,6 +116,20 @@ async fn require_entitlement(state: &AppState, capability: &str) -> Result<(), S
     })
 }
 
+/// Whether this turn is served by the cloud right now.
+///
+/// `chat_backend` is the user's *preference*, kept across sign-out so that
+/// signing back in restores their choice without asking again. The live state
+/// adds the entitlement: signed out — or on a plan without `cloud-models` — is
+/// exactly the local app (`ARCHITECTURE.md` §1), so the turn routes locally
+/// and keeps the local safety classifier and web search instead of failing at
+/// the cloud gate. Every route decision asks this one predicate, so the UI,
+/// the routing and the two local classifiers can't disagree about which
+/// backend is actually in use.
+async fn cloud_active(state: &AppState, settings: &Settings) -> bool {
+    settings.chat_backend == ChatBackend::Cloud && state.account.has("cloud-models").await
+}
+
 /// This device's sync key + the current data mailbox id — everything a
 /// `openpal_core::sync::capture::*_synced` call needs beyond `state.
 /// sync_clock`, resolved fresh on every call (mirrors `PairingManager`'s own
@@ -2187,10 +2201,18 @@ enum TurnRoute {
 }
 
 impl TurnRoute {
-    /// The route for this turn's settings and composer toggles. `search_on`
-    /// is whether the `web-search` add-on is on; it only matters for step 3.
-    fn decide(settings: &Settings, web_search: bool, agent_tools: bool, search_on: bool) -> Self {
-        if settings.chat_backend == ChatBackend::Cloud {
+    /// The route for this turn's settings and composer toggles. `cloud` is
+    /// [`cloud_active`] — the setting alone is only the preference, and a
+    /// signed-out window must route locally. `search_on` is whether the
+    /// `web-search` add-on is on; it only matters for step 3.
+    fn decide(
+        cloud: bool,
+        settings: &Settings,
+        web_search: bool,
+        agent_tools: bool,
+        search_on: bool,
+    ) -> Self {
+        if cloud {
             Self::Cloud
         } else if agent_tools && settings.agent_mode_enabled {
             Self::Agent
@@ -2209,12 +2231,13 @@ impl TurnRoute {
         web_search: bool,
         agent_tools: bool,
     ) -> Self {
-        let route = Self::decide(settings, web_search, agent_tools, true);
+        let cloud = cloud_active(state, settings).await;
+        let route = Self::decide(cloud, settings, web_search, agent_tools, true);
         if route != Self::WebSearch {
             return route;
         }
         let search_on = state.plugins.capability_enabled("search").await;
-        Self::decide(settings, web_search, agent_tools, search_on)
+        Self::decide(cloud, settings, web_search, agent_tools, search_on)
     }
 
     /// Whether this turn is checked for prompt injection: only the routes
@@ -2295,19 +2318,20 @@ async fn route_turn(
 /// the chat UI. Returns `Ok(None)` — never an error — whenever there's
 /// nothing to suggest: neither `auto_pick_sampling` nor the `smart-model-router`
 /// plugin is on (nothing would use the result; the plugin is experimental,
-/// so it also counts as off while experimental features are), the chat
-/// backend is Cloud (no local engine to ask), another request is using the
-/// model or waiting to (see `crate::generation`), or the engine itself has
-/// nothing useful to say right now (not running, or mid-generation — see
-/// [`engine::EngineManager::classify`]). The frontend treats `None` as "no
-/// suggestion this time", not an error to surface.
+/// so it also counts as off while experimental features are), the cloud
+/// backend is actually in use (no local engine to ask — see `cloud_active`,
+/// which is false whenever the account can't use cloud models), another
+/// request is using the model or waiting to (see `crate::generation`), or the
+/// engine itself has nothing useful to say right now (not running, or
+/// mid-generation — see [`engine::EngineManager::classify`]). The frontend
+/// treats `None` as "no suggestion this time", not an error to surface.
 #[tauri::command]
 pub async fn classify_message(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<Option<TaskType>, String> {
     let settings = state.settings.lock().await.clone();
-    if settings.chat_backend == ChatBackend::Cloud {
+    if cloud_active(&state, &settings).await {
         return Ok(None);
     }
     let smart_model_router_on = state.plugins.capability_enabled("smart-model-router").await;
@@ -2351,7 +2375,7 @@ pub async fn classify_risk(
     text: String,
 ) -> Result<Option<RiskSignal>, String> {
     let settings = state.settings.lock().await.clone();
-    if !settings.risk_detection_enabled || settings.chat_backend == ChatBackend::Cloud {
+    if !settings.risk_detection_enabled || cloud_active(&state, &settings).await {
         return Ok(None);
     }
     let Some(_claim) = state.generation.claim().await else {
@@ -2953,7 +2977,7 @@ async fn run_one_shot_completion(
         ParentalGate::CheckOnly => parental::check_send(state).await?,
     }
 
-    let cloud_access = if settings.chat_backend == ChatBackend::Cloud {
+    let cloud_access = if cloud_active(state, settings).await {
         Some(resolve_cloud_access(state, settings).await?)
     } else {
         None
@@ -7028,8 +7052,9 @@ mod tests {
     }
 
     /// The security-relevant mapping: which turns are checked for prompt
-    /// injection. The app crate has no Tauri harness to drive `chat_stream`,
-    /// so this table is the only guard on it.
+    /// injection — plus the state rule that a signed-out window routes locally
+    /// even when the stored preference is cloud. The app crate has no Tauri
+    /// harness to drive `chat_stream`, so this table is the only guard on it.
     #[test]
     fn turn_route_follows_route_turns_order() {
         let cloud = Settings {
@@ -7045,21 +7070,42 @@ mod tests {
             agent_mode_enabled: false,
             ..Settings::default()
         };
-        // (settings, web_search, agent_tools, search add-on on) → route, scans
+        // (cloud active, settings, web_search, agent_tools, search add-on on)
+        //   → route, scans
         let cases = [
-            (&cloud, true, true, true, TurnRoute::Cloud, false),
-            (&agent_mode, true, true, true, TurnRoute::Agent, true),
-            (&agent_mode, false, true, false, TurnRoute::Agent, true),
-            (&local, true, true, true, TurnRoute::WebSearch, true),
-            (&local, true, false, false, TurnRoute::Plain, false),
-            (&agent_mode, false, false, true, TurnRoute::Plain, false),
-            (&local, false, false, false, TurnRoute::Plain, false),
+            (true, &cloud, true, true, true, TurnRoute::Cloud, false),
+            // Preference cloud, but the account can't use it: the local app,
+            // agent mode included — never a doomed cloud turn.
+            (false, &cloud, true, true, true, TurnRoute::Agent, true),
+            (false, &agent_mode, true, true, true, TurnRoute::Agent, true),
+            (
+                false,
+                &agent_mode,
+                false,
+                true,
+                false,
+                TurnRoute::Agent,
+                true,
+            ),
+            (false, &local, true, true, true, TurnRoute::WebSearch, true),
+            (false, &local, true, false, false, TurnRoute::Plain, false),
+            (
+                false,
+                &agent_mode,
+                false,
+                false,
+                true,
+                TurnRoute::Plain,
+                false,
+            ),
+            (false, &local, false, false, false, TurnRoute::Plain, false),
         ];
-        for (settings, web_search, agent_tools, search_on, route, scans) in cases {
-            let decided = TurnRoute::decide(settings, web_search, agent_tools, search_on);
+        for (cloud_on, settings, web_search, agent_tools, search_on, route, scans) in cases {
+            let decided = TurnRoute::decide(cloud_on, settings, web_search, agent_tools, search_on);
             assert_eq!(
                 decided, route,
-                "web_search={web_search} agent_tools={agent_tools} search_on={search_on}"
+                "cloud={cloud_on} web_search={web_search} agent_tools={agent_tools} \
+                 search_on={search_on}"
             );
             assert_eq!(decided.scans(), scans, "{route:?}");
         }

@@ -1286,6 +1286,22 @@ pub enum ChatEvent {
     Error {
         message: String,
     },
+    /// This cloud reply was served by a model other than the one that was
+    /// asked for, announced by the bare `X-OpenPal-Downgraded` response
+    /// header. Emitted once, with the first body chunk, so the UI can show
+    /// its one-line notice before any of the reply is visible.
+    ///
+    /// `reason` is the header's whole value verbatim (today the only one is
+    /// `"pro-daily-cap"`); the UI maps it to a model and must not assume it
+    /// will ever know every reason. `served_model_id` is the chunk stream's
+    /// own top-level `model` field — the catalog id that actually answered —
+    /// and is `None` when the backend didn't send one, which is the state
+    /// the frozen fixtures are still in. The UI then falls back to the
+    /// reason mapping; neither source is ever invented.
+    CloudDowngraded {
+        reason: String,
+        served_model_id: Option<String>,
+    },
     // --- Web search (only emitted when web search drives the turn) ---
     /// Progress while a turn waits on the web-search add-on's local SearXNG
     /// service to start (see
@@ -2425,6 +2441,38 @@ mod tests {
         .unwrap();
         assert!(plain.get("withheldFromModel").is_none());
         assert!(plain.get("injectionNotices").is_none());
+    }
+
+    /// The notice the UI mirrors: one event, `null` for a served id the
+    /// backend didn't send (the fixtures' current state), never a guess.
+    #[test]
+    fn cloud_downgraded_serializes_as_the_ui_expects() {
+        assert_eq!(
+            serde_json::to_value(ChatEvent::CloudDowngraded {
+                reason: "pro-daily-cap".to_string(),
+                served_model_id: Some("openpal/fast-cloud".to_string()),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "cloudDowngraded",
+                "data": {
+                    "reason": "pro-daily-cap",
+                    "servedModelId": "openpal/fast-cloud",
+                },
+            })
+        );
+        // No `model` field in the stream: the reason alone is still announced.
+        assert_eq!(
+            serde_json::to_value(ChatEvent::CloudDowngraded {
+                reason: "pro-daily-cap".to_string(),
+                served_model_id: None,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "cloudDowngraded",
+                "data": { "reason": "pro-daily-cap", "servedModelId": null },
+            })
+        );
     }
 
     /// Why the notices are a new field rather than a new `ChatStep` variant:

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatRequestFor, resetAlertTracking, useStore } from "./store";
 import type {
+  Account,
   ChatEvent,
   ChatMessage,
   Conversation,
@@ -436,6 +437,15 @@ describe("sending before the model has loaded", () => {
 
   it("leaves the cloud backend as it was: answered at once, nothing loaded", async () => {
     unloaded({ type: "stopped" }, { chatBackend: "cloud" });
+    // The stored preference is only half of it: cloud chat is live for an
+    // account that can use cloud models, and local otherwise (see
+    // `activeChatBackend`).
+    const account: Account = {
+      email: "a@example.com",
+      tier: "pro",
+      capabilities: ["cloud-models"],
+    };
+    useStore.setState({ account });
     await sendIn("a", "first");
 
     expect(useModel).not.toHaveBeenCalled();

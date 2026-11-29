@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import {
+  activeChatBackend,
   cloudModelsAvailable,
   expandSkillBody,
   experimentalFeaturesOn,
@@ -53,6 +54,9 @@ const {
   getModels,
   getSettings,
   respondInjectionReview,
+  refreshAccount,
+  stopGeneration,
+  signOut,
 } = vi.hoisted(() => ({
   deleteConversation: vi.fn().mockResolvedValue(undefined),
   saveProject: vi.fn().mockResolvedValue(undefined),
@@ -73,6 +77,9 @@ const {
   getModels: vi.fn().mockResolvedValue([]),
   getSettings: vi.fn().mockResolvedValue({}),
   respondInjectionReview: vi.fn().mockResolvedValue(undefined),
+  refreshAccount: vi.fn().mockResolvedValue(null),
+  stopGeneration: vi.fn().mockResolvedValue(undefined),
+  signOut: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -96,6 +103,9 @@ vi.mock("../lib/api", () => ({
     getModels,
     getSettings,
     respondInjectionReview,
+    refreshAccount,
+    stopGeneration,
+    signOut,
     // What finishBootAfterUnlock reads or fires on top of the above; only the
     // "theme" block at the end of this file runs it.
     getEngineStatus: vi.fn().mockResolvedValue({ type: "stopped" }),
@@ -571,6 +581,34 @@ describe("cloudModelsAvailable", () => {
   });
 });
 
+describe("activeChatBackend", () => {
+  const cloudSettings = { chatBackend: "cloud" } as Settings;
+  const localSettings = { chatBackend: "local" } as Settings;
+  const entitled: Account = {
+    email: "a@example.com",
+    tier: "pro",
+    capabilities: ["cloud-models"],
+  };
+  const unentitled: Account = { email: "a@example.com", tier: "pro", capabilities: [] };
+
+  it("is local while signed out, whatever the stored preference says", () => {
+    expect(activeChatBackend(cloudSettings, null)).toBe("local");
+  });
+
+  it("is local when the account cannot use cloud models", () => {
+    expect(activeChatBackend(cloudSettings, unentitled)).toBe("local");
+  });
+
+  it("keeps the preference when the account can use cloud models", () => {
+    expect(activeChatBackend(cloudSettings, entitled)).toBe("cloud");
+  });
+
+  it("is local whenever the preference is local", () => {
+    expect(activeChatBackend(localSettings, entitled)).toBe("local");
+    expect(activeChatBackend(null, entitled)).toBe("local");
+  });
+});
+
 describe("isSafetyAlertVisible", () => {
   it("is false with no entry", () => {
     expect(isSafetyAlertVisible(undefined)).toBe(false);
@@ -619,6 +657,237 @@ describe("dismissSafetyAlert", () => {
   });
 });
 
+describe("cloudDowngrades", () => {
+  beforeEach(() => {
+    useStore.setState({ cloudDowngrades: {} });
+  });
+
+  it("marks the conversation's notice as dismissed, keeping its reason", () => {
+    useStore.setState({
+      cloudDowngrades: {
+        "convo-a": { reason: "pro-daily-cap", servedModelId: null, dismissed: false },
+      },
+    });
+    useStore.getState().dismissCloudDowngrade("convo-a");
+    expect(useStore.getState().cloudDowngrades["convo-a"]).toEqual({
+      reason: "pro-daily-cap",
+      servedModelId: null,
+      dismissed: true,
+    });
+  });
+
+  it("is a no-op for a conversation with no entry, and for a local turn", () => {
+    useStore.getState().dismissCloudDowngrade("convo-nonexistent");
+    expect(useStore.getState().cloudDowngrades).toEqual({});
+  });
+});
+
+describe("send: a downgraded reply", () => {
+  beforeEach(() => {
+    chatStream.mockReset();
+    saveConversation.mockClear();
+    listConversations.mockClear();
+    classifyRisk.mockClear();
+    refreshAccount.mockClear();
+    useStore.setState({
+      active: null,
+      streaming: false,
+      chatError: null,
+      webSearch: false,
+      agentTools: false,
+      settings: null,
+      plugins: [],
+      cloudDowngrades: {},
+      account: null,
+    });
+  });
+
+  const downgraded = (reason: string, servedModelId: string | null = null): ChatEvent => ({
+    type: "cloudDowngraded",
+    data: { reason, servedModelId },
+  });
+  const done: ChatEvent = {
+    type: "done",
+    data: { stats: { totalTokens: 2, tokensPerSec: 9, durationMs: 200 } },
+  };
+
+  it("records one notice for the conversation, with the stream's own model id", async () => {
+    chatStream.mockImplementationOnce(
+      async (
+        _conversationId: string,
+        _messages: unknown,
+        _webSearch: boolean,
+        _agentTools: boolean,
+        _sampling: unknown,
+        onEvent: (e: ChatEvent) => void,
+      ) => {
+        onEvent(downgraded("pro-daily-cap", "openpal/fast-cloud"));
+        onEvent({ type: "token", data: { text: "Hi." } });
+        onEvent(done);
+      },
+    );
+
+    await useStore.getState().send("hello");
+    const conversationId = useStore.getState().active?.id;
+    expect(conversationId).toBeTruthy();
+    expect(useStore.getState().cloudDowngrades[conversationId!]).toEqual({
+      reason: "pro-daily-cap",
+      servedModelId: "openpal/fast-cloud",
+      dismissed: false,
+    });
+  });
+
+  it("keeps the first downgrade of a conversation, not the latest", async () => {
+    const stream = (reason: string) =>
+      async (
+        _conversationId: string,
+        _messages: unknown,
+        _webSearch: boolean,
+        _agentTools: boolean,
+        _sampling: unknown,
+        onEvent: (e: ChatEvent) => void,
+      ) => {
+        onEvent(downgraded(reason));
+        onEvent({ type: "token", data: { text: "Hi." } });
+        onEvent(done);
+      };
+    chatStream.mockImplementationOnce(stream("pro-daily-cap"));
+    await useStore.getState().send("hello");
+    const conversationId = useStore.getState().active!.id;
+
+    chatStream.mockImplementationOnce(stream("some-later-reason"));
+    await useStore.getState().send("again");
+
+    expect(useStore.getState().cloudDowngrades[conversationId]).toEqual({
+      reason: "pro-daily-cap",
+      servedModelId: null,
+      dismissed: false,
+    });
+  });
+
+  it("never re-opens a dismissed notice in the same conversation", async () => {
+    const stream = async (
+      _conversationId: string,
+      _messages: unknown,
+      _webSearch: boolean,
+      _agentTools: boolean,
+      _sampling: unknown,
+      onEvent: (e: ChatEvent) => void,
+    ) => {
+      onEvent(downgraded("pro-daily-cap", "openpal/fast-cloud"));
+      onEvent({ type: "token", data: { text: "Hi." } });
+      onEvent(done);
+    };
+    chatStream.mockImplementationOnce(stream);
+    await useStore.getState().send("hello");
+    const conversationId = useStore.getState().active!.id;
+    useStore.getState().dismissCloudDowngrade(conversationId);
+
+    chatStream.mockImplementationOnce(stream);
+    await useStore.getState().send("again");
+
+    expect(useStore.getState().cloudDowngrades[conversationId].dismissed).toBe(true);
+  });
+
+  it("records nothing for a stream that doesn't announce a downgrade", async () => {
+    chatStream.mockImplementationOnce(
+      async (
+        _conversationId: string,
+        _messages: unknown,
+        _webSearch: boolean,
+        _agentTools: boolean,
+        _sampling: unknown,
+        onEvent: (e: ChatEvent) => void,
+      ) => {
+        onEvent({ type: "token", data: { text: "Hi." } });
+        onEvent(done);
+      },
+    );
+    await useStore.getState().send("hello");
+    expect(useStore.getState().cloudDowngrades).toEqual({});
+  });
+
+  it("asks /me again when the cached reset instant has passed, and only then", async () => {
+    const account = (resetsAt: string): Account => ({
+      email: "a@example.com",
+      tier: "pro",
+      capabilities: ["cloud-models"],
+      quota: { used: 150, limit: 150, resetsAt },
+    });
+    const announce = async (
+      _conversationId: string,
+      _messages: unknown,
+      _webSearch: boolean,
+      _agentTools: boolean,
+      _sampling: unknown,
+      onEvent: (e: ChatEvent) => void,
+    ) => {
+      onEvent(downgraded("pro-daily-cap"));
+      onEvent(done);
+    };
+    chatStream.mockImplementationOnce(announce);
+
+    useStore.setState({ account: account("2000-01-01T00:00:00Z") });
+    await useStore.getState().send("hello");
+    expect(refreshAccount).toHaveBeenCalledTimes(1);
+
+    refreshAccount.mockClear();
+    useStore.setState({ active: null, account: account("2999-01-01T00:00:00Z") });
+    chatStream.mockImplementationOnce(announce);
+    await useStore.getState().send("hello again");
+    expect(refreshAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe("signOut", () => {
+  const signedIn: Account = {
+    email: "a@example.com",
+    tier: "pro",
+    capabilities: ["cloud-models"],
+  };
+
+  beforeEach(() => {
+    stopGeneration.mockClear();
+    signOut.mockClear();
+    useStore.setState({
+      account: signedIn,
+      modelRequests: [],
+      settings: {
+        chatBackend: "cloud",
+        selectedCloudModelId: "openpal/balanced-cloud",
+      } as Settings,
+    });
+  });
+
+  it("aborts a reply still streaming, so nothing keeps generating or billing for a gone account", async () => {
+    useStore.setState({
+      modelRequests: [
+        { id: "r1", kind: "chat", conversationId: "convo-a", status: "running" },
+      ],
+    });
+    await useStore.getState().signOut();
+
+    expect(stopGeneration).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().account).toBeNull();
+    expect(signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the cloud preference, so signing back in restores the same model without asking again", async () => {
+    await useStore.getState().signOut();
+
+    const settings = useStore.getState().settings;
+    expect(settings?.chatBackend).toBe("cloud");
+    expect(settings?.selectedCloudModelId).toBe("openpal/balanced-cloud");
+    // ...and the live backend is local by derivation until an account returns.
+    expect(activeChatBackend(settings, useStore.getState().account)).toBe("local");
+  });
+
+  it("cancels nothing when no reply is in flight", async () => {
+    await useStore.getState().signOut();
+    expect(stopGeneration).not.toHaveBeenCalled();
+  });
+});
+
 describe("deleteConversation", () => {
   beforeEach(() => {
     deleteConversation.mockClear();
@@ -637,6 +906,23 @@ describe("deleteConversation", () => {
     const { safetyAlerts } = useStore.getState();
     expect(safetyAlerts["convo-a"]).toBeUndefined();
     expect(safetyAlerts["convo-b"]).toEqual({ turn: 4, dismissedTurn: 4 });
+  });
+
+  it("prunes the deleted conversation's cloudDowngrades entry too", async () => {
+    useStore.setState({
+      cloudDowngrades: {
+        "convo-a": { reason: "pro-daily-cap", servedModelId: null, dismissed: false },
+        "convo-b": { reason: "pro-daily-cap", servedModelId: null, dismissed: true },
+      },
+    });
+    await useStore.getState().deleteConversation("convo-a");
+    const { cloudDowngrades } = useStore.getState();
+    expect(cloudDowngrades["convo-a"]).toBeUndefined();
+    expect(cloudDowngrades["convo-b"]).toEqual({
+      reason: "pro-daily-cap",
+      servedModelId: null,
+      dismissed: true,
+    });
   });
 
   it("removes the conversation from the list", async () => {

@@ -21,6 +21,7 @@ import {
   type ArtifactRef,
   type Attachment,
   type AvailableUpdate,
+  type ChatBackend,
   type ChatMessage,
   type ChatStats,
   type ChatStep,
@@ -463,6 +464,27 @@ interface Store {
    * dismissal. `deleteConversation` prunes a conversation's entry. Never
    * cleared by a later "safe" classification. */
   safetyAlerts: Record<string, { turn: number; dismissedTurn: number | null }>;
+  /** A cloud reply served by a model other than the one picked, per
+   * conversation — the one-line notice `ChatView` shows above the composer.
+   *
+   * Set by the conversation's first `cloudDowngraded` event and never
+   * overwritten after that (issue #149: once per conversation, not per
+   * message or per chunk), so `dismissed` really does mean "for the rest of
+   * this conversation". In-memory like `safetyAlerts` — a relaunch can show
+   * the notice once more rather than paying a persisted-state migration for
+   * a transient notice. Not reset by `newChat`/`openConversation`; pruned by
+   * `deleteConversation` (`withoutConversations`).
+   *
+   * `servedModelId` is the reply stream's own `model` field when the backend
+   * sends one; `null` means the UI resolves it from `reason` through
+   * `servedModelIdFor` (an unknown reason still shows the notice, unnamed).
+   * The reset instant is deliberately *not* stored here: it is read from
+   * `account.quota.resetsAt` at render time, so there is one source for it
+   * and a stale instant is never printed. */
+  cloudDowngrades: Record<
+    string,
+    { reason: string; servedModelId: string | null; dismissed: boolean }
+  >;
   /** Whether web search is active for the current conversation. Session-only:
    * it resets to off on boot, a new chat, and switching/reopening a
    * conversation. Only takes effect while `webSearchAvailable`; the backend
@@ -749,6 +771,10 @@ interface Store {
   /** Marks `safetyAlerts[conversationId]`'s current turn as dismissed —
    * see that field's doc comment. No-op if there's no entry for it. */
   dismissSafetyAlert: (conversationId: string) => void;
+  /** Marks `cloudDowngrades[conversationId]` as dismissed — see that field's
+   * doc comment. No-op if there's no entry, and a later downgrade in the same
+   * conversation will not re-open it. */
+  dismissCloudDowngrade: (conversationId: string) => void;
 
   completeOnboarding: () => Promise<void>;
   saveSettings: (patch: Partial<Settings>) => Promise<void>;
@@ -1065,11 +1091,16 @@ function engineAppEvent(state: Store, e: EngineAlertEvent): AppEvent {
 function withoutConversations(s: Store, ids: string[]): Partial<Store> {
   const gone = new Set(ids);
   const safetyAlerts = { ...s.safetyAlerts };
-  for (const id of ids) delete safetyAlerts[id];
+  const cloudDowngrades = { ...s.cloudDowngrades };
+  for (const id of ids) {
+    delete safetyAlerts[id];
+    delete cloudDowngrades[id];
+  }
   return {
     conversations: s.conversations.filter((c) => !gone.has(c.id)),
     active: s.active && gone.has(s.active.id) ? null : s.active,
     safetyAlerts,
+    cloudDowngrades,
     sidebarSearchResults: s.sidebarSearchResults.filter((r) => !gone.has(r.id)),
   };
 }
@@ -1130,10 +1161,18 @@ function saveTurnEarly(set: SetState, conversationId: string | undefined) {
   earlySaves.set(conversationId, saving);
 }
 
-/** Whether a chat turn can be answered right now: a cloud model always can,
- * a local one once it has loaded. */
-export function chatModelReady(state: Pick<Store, "engine" | "settings">): boolean {
-  return state.settings?.chatBackend === "cloud" || state.engine.type === "running";
+/** Whether a chat turn can be answered right now: a cloud model always can
+ * (while the account can actually use it — see `activeChatBackend`), a local
+ * one once it has loaded. The stored preference alone is not enough: a
+ * signed-out window falls back to local, and its turn waits for the model
+ * exactly as any other local turn does. */
+export function chatModelReady(
+  state: Pick<Store, "engine" | "settings" | "account">,
+): boolean {
+  return (
+    activeChatBackend(state.settings, state.account) === "cloud" ||
+    state.engine.type === "running"
+  );
 }
 
 /** Start the request at the head of `modelRequests` if it's still waiting.
@@ -1354,7 +1393,7 @@ async function runGeneration(
     // A turn that waited for a load is answered by whichever model loaded,
     // not necessarily the one selected when it was sent.
     const engine = get().engine;
-    if (get().settings?.chatBackend !== "cloud" && engine.type === "running") {
+    if (activeChatBackend(get().settings, get().account) !== "cloud" && engine.type === "running") {
       replyModel = engine.data.modelId;
     }
     if (beforeStream) await beforeStream();
@@ -1611,6 +1650,32 @@ async function runGeneration(
           // can land while a tool result's card is still waiting.
           if (notice.outcome !== "sent") set({ pendingInjectionReview: null });
           patchAssistant();
+          break;
+        }
+        case "cloudDowngraded": {
+          // One notice per conversation: the first downgrade opens it, and a
+          // dismissal stays dismissed for the rest of that conversation
+          // (issue #149 — once per conversation, not per message or chunk).
+          if (!get().cloudDowngrades[conversation.id]) {
+            set((state) => ({
+              cloudDowngrades: {
+                ...state.cloudDowngrades,
+                [conversation.id]: {
+                  reason: event.data.reason,
+                  servedModelId: event.data.servedModelId,
+                  dismissed: false,
+                },
+              },
+            }));
+            // The reset instant is the account's own `quota.resetsAt`, not a
+            // field of this event. A cached snapshot that can't offer a
+            // future one is refreshed once, here; a failed refresh just
+            // leaves the notice without a time, which is the honest outcome.
+            const resetsAt = get().account?.quota?.resetsAt;
+            if (!resetsAt || Date.parse(resetsAt) <= Date.now()) {
+              void get().refreshAccount();
+            }
+          }
           break;
         }
         case "error":
@@ -1915,6 +1980,25 @@ export function cloudModelsAvailable(account: Account | null): boolean {
   return account?.capabilities.includes("cloud-models") ?? false;
 }
 
+/** Which chat backend is *actually* in use — as opposed to
+ * `settings.chatBackend`, which is only the user's stored preference.
+ *
+ * The preference deliberately survives sign-out, so signing back in restores
+ * the cloud model the user picked without asking again. It cannot be the
+ * live state, though: signed out (or on a plan without `cloud-models`) is
+ * exactly the local app (`ARCHITECTURE.md` §1), so every cloud-flavoured bit
+ * of UI — the composer's placeholder, the Generation panel's gate, the beta
+ * notice, the served-model notice, web search, the safety classifier —
+ * derives from this one function. `commands::cloud_active` is the same rule
+ * on the Rust side, and `TurnRoute` routes on it, so the UI and the turn
+ * that actually runs can't disagree. */
+export function activeChatBackend(
+  settings: Settings | null,
+  account: Account | null,
+): ChatBackend {
+  return settings?.chatBackend === "cloud" && cloudModelsAvailable(account) ? "cloud" : "local";
+}
+
 /** Whether `ChatView` should show `SafetyBanner` for a conversation's
  * `safetyAlerts` entry (see that field's doc comment) — `undefined` for a
  * conversation nothing has ever flagged, otherwise visible exactly when the
@@ -2033,6 +2117,7 @@ export const useStore = create<Store>()((set, get) => ({
   liveActivity: null,
   chatError: null,
   safetyAlerts: {},
+  cloudDowngrades: {},
   webSearch: false,
   agentTools: false,
   pendingToolConsent: null,
@@ -2822,7 +2907,7 @@ export const useStore = create<Store>()((set, get) => ({
     // uncatalogued model or nothing selected yet. `ModelSpec.taskDefaults` is
     // a local-catalog-only concept, so cloud mode always gets the general
     // default, same as `ChatToolbar`'s `cloudMode` gate.
-    const cloudMode = settings?.chatBackend === "cloud";
+    const cloudMode = activeChatBackend(settings, get().account) === "cloud";
     const selectedSpec = cloudMode
       ? undefined
       : models.find((m) => m.spec.id === settings?.selectedModelId)?.spec;
@@ -3152,8 +3237,8 @@ export const useStore = create<Store>()((set, get) => ({
     const engine = get().engine;
     const settingsNow = get().settings;
     const replyModel =
-      settingsNow?.chatBackend === "cloud"
-        ? (settingsNow.selectedCloudModelId ?? undefined)
+      activeChatBackend(settingsNow, get().account) === "cloud"
+        ? (settingsNow?.selectedCloudModelId ?? undefined)
         : engine.type === "running"
           ? engine.data.modelId
           : (settingsNow?.selectedModelId ?? undefined);
@@ -3199,7 +3284,7 @@ export const useStore = create<Store>()((set, get) => ({
       if (
         textToClassify.trim() === "" ||
         get().settings?.riskDetectionEnabled === false ||
-        get().settings?.chatBackend === "cloud"
+        activeChatBackend(get().settings, get().account) === "cloud"
       ) {
         return;
       }
@@ -3225,7 +3310,7 @@ export const useStore = create<Store>()((set, get) => ({
     // so start loading it unless a load is already on its way. With nothing
     // selected or downloaded the turn just waits until the user loads one.
     if (
-      settingsNow?.chatBackend !== "cloud" &&
+      activeChatBackend(settingsNow, get().account) !== "cloud" &&
       (engine.type === "stopped" || engine.type === "failed") &&
       !get().engineBusy
     ) {
@@ -3339,8 +3424,8 @@ export const useStore = create<Store>()((set, get) => ({
     const engine = get().engine;
     const settingsNow = get().settings;
     const replyModel =
-      settingsNow?.chatBackend === "cloud"
-        ? (settingsNow.selectedCloudModelId ?? undefined)
+      activeChatBackend(settingsNow, get().account) === "cloud"
+        ? (settingsNow?.selectedCloudModelId ?? undefined)
         : engine.type === "running"
           ? engine.data.modelId
           : (settingsNow?.selectedModelId ?? undefined);
@@ -3531,6 +3616,19 @@ export const useStore = create<Store>()((set, get) => ({
         safetyAlerts: {
           ...s.safetyAlerts,
           [conversationId]: { ...entry, dismissedTurn: entry.turn },
+        },
+      };
+    });
+  },
+
+  dismissCloudDowngrade: (conversationId) => {
+    set((s) => {
+      const entry = s.cloudDowngrades[conversationId];
+      if (!entry) return {};
+      return {
+        cloudDowngrades: {
+          ...s.cloudDowngrades,
+          [conversationId]: { ...entry, dismissed: true },
         },
       };
     });
@@ -3883,6 +3981,20 @@ export const useStore = create<Store>()((set, get) => ({
   },
 
   signOut: async () => {
+    // A cloud reply must not keep generating — and billing — after the account
+    // that owns it is gone: stopping drops the connection, which ends the turn
+    // server-side and settles its lease. A failed stop must not block the
+    // sign-out the user asked for, so it is attempted and then left alone.
+    // Nothing needs clearing afterwards: the live backend falls back to local
+    // by derivation (`activeChatBackend`), while `settings.chatBackend` stays
+    // as the preference so signing back in restores the user's cloud model
+    // without asking again. The send queue is in memory only, so there is no
+    // persisted turn that could replay into a different account.
+    try {
+      await get().stopGeneration();
+    } catch {
+      // Best effort; see above.
+    }
     set({ account: null });
     await api.signOut();
   },
