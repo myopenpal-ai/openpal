@@ -190,10 +190,10 @@ jobs:
       packages: read
     services:
       contract-double:
-        # Published by openpal-cloud's `fake-image` workflow from the squash
-        # merge of openpal-cloud#1 (contract 2026-11-25). A digest, never a
-        # tag: tags move, and this is the gate's own pin.
-        image: ghcr.io/myopenpal-ai/openpal-contract-double@sha256:fd536963a358e6ff74d5a959a9388d2048421d243dc1abab314044a2457c9beb
+        # Published by openpal-cloud's `contract-double` workflow on `main`
+        # (openpal-cloud#2, contract 2026-11-25). A digest, never a tag: tags
+        # move, and this is the gate's own pin.
+        image: ghcr.io/myopenpal-ai/openpal-contract-double@sha256:6148f393b8c6f706e214b870f99921763ef9078692dc64c4f8210351007443ac
         credentials:
           # `GITHUB_TOKEN`, never a repository secret: it exists on fork PRs
           # too, and it is read-only there.
