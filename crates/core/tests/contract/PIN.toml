@@ -20,5 +20,5 @@
 [contract]
 version = "2026-11-25"
 source = "myopenpal-ai/openpal-cloud:contract/ (private backend repo)"
-vendored_on = "2026-11-28"
-digest = "sha256:4ed8bf5910a0d16a1c2a8256e156d9fcb51a0522b3db7dc2d411f485b9b2b374"
+vendored_on = "2026-11-29"
+digest = "sha256:0ec4bf6e47bfa772460cdc4550f70180b46e246efe9ae73c231dc99a3d57866e"
