@@ -28,7 +28,7 @@
 //! the version it ran, and the job emits it to its summary.
 
 use crate::account::{self, Account, AccountEvent, AccountManager, Quota};
-use crate::cloud;
+use crate::cloud::{self, SamplingParamKey};
 use crate::crypto::lookup::KeyLookup;
 use crate::crypto::secret_store::SecretStore;
 use crate::types::{ChatEvent, ChatMessage, SamplingParams};
@@ -366,9 +366,23 @@ async fn run(client: &reqwest::Client, base: &str, version: &str) {
     assert_eq!(models[1].required_tier, "Pro");
     assert_eq!(
         models[0].supported_params.len(),
-        10,
+        6,
         "contract {version}: the fast model's supported sampling set drifted",
     );
+    // The four the catalog no longer accepts. Asserted absent as well as the six
+    // asserted present: a one-directional check lets the set drift back, and a
+    // slider that renders and does nothing is the failure this pins shut.
+    for key in [
+        SamplingParamKey::TopK,
+        SamplingParamKey::MinP,
+        SamplingParamKey::RepeatPenalty,
+        SamplingParamKey::RepeatLastN,
+    ] {
+        assert!(
+            !models[0].supported_params.contains(&key),
+            "contract {version}: the catalog advertises {key:?}, which it does not accept",
+        );
+    }
 
     // 4. One streamed reply through the same SSE parser local chat uses.
     let (result, events) = stream_reply(client, &access_token, "openpal/fast-cloud", version).await;
