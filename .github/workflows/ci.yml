@@ -193,7 +193,7 @@ jobs:
         # Published by openpal-cloud's `contract-double` workflow on `main`
         # (openpal-cloud#2, contract 2026-11-25). A digest, never a tag: tags
         # move, and this is the gate's own pin.
-        image: ghcr.io/myopenpal-ai/openpal-contract-double@sha256:6148f393b8c6f706e214b870f99921763ef9078692dc64c4f8210351007443ac
+        image: ghcr.io/myopenpal-ai/openpal-contract-double@sha256:28e1ea85ce4f2679acd9d55d9f5d11028bae0608349c4d3168bff375afe1b0eb
         credentials:
           # `GITHUB_TOKEN`, never a repository secret: it exists on fork PRs
           # too, and it is read-only there.
