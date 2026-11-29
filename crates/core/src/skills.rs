@@ -328,7 +328,10 @@ pub fn import_zip(conn: &mut Connection, src: &Path) -> Result<Skill> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|_| Error::Import("that .zip archive looks corrupted".to_string()))?
+            .replace('\\', "/");
         let mut buf = Vec::with_capacity(entry.size() as usize);
         std::io::Read::read_to_end(&mut entry, &mut buf)
             .map_err(|_| Error::Import("that .zip file couldn't be extracted".to_string()))?;

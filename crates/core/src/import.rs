@@ -123,7 +123,14 @@ pub(crate) fn import_archive<R: std::io::Read + std::io::Seek>(
                 continue;
             }
         };
-        let name = entry.name().to_string();
+        let name = match entry.name() {
+            Ok(name) => name.into_owned(),
+            Err(e) => {
+                tracing::warn!("import: couldn't read the name of zip entry {i}: {e}");
+                summary.skipped += 1;
+                continue;
+            }
+        };
 
         if let Some(id) = name
             .strip_prefix("conversations/")

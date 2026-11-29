@@ -580,7 +580,7 @@ pub(crate) mod tests {
     fn entry_names(zip_path: &Path) -> Vec<String> {
         let mut archive = zip::ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
         let mut names: Vec<String> = (0..archive.len())
-            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .map(|i| archive.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
         names
