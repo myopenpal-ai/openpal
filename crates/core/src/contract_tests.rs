@@ -560,16 +560,13 @@ async fn replay_cloud_models(entry: &Entry) -> Result<(), String> {
     assert_eq!(models[1].required_tier, "Pro");
     for model in &models {
         // Every key in the fixture maps to a known SamplingParamKey; an
-        // unknown one would have failed to deserialize above. Assert the full
-        // launch set so a dropped field is caught here too.
-        assert_eq!(model.supported_params.len(), 10, "{}", model.id);
+        // unknown one would have failed to deserialize above. Assert the exact
+        // set the catalog serves, in both directions: a dropped field and a
+        // re-added one are both contract changes.
+        assert_eq!(model.supported_params.len(), 6, "{}", model.id);
         for key in [
             SamplingParamKey::Temperature,
             SamplingParamKey::TopP,
-            SamplingParamKey::TopK,
-            SamplingParamKey::MinP,
-            SamplingParamKey::RepeatPenalty,
-            SamplingParamKey::RepeatLastN,
             SamplingParamKey::PresencePenalty,
             SamplingParamKey::FrequencyPenalty,
             SamplingParamKey::MaxTokens,
@@ -581,7 +578,27 @@ async fn replay_cloud_models(entry: &Entry) -> Result<(), String> {
                 model.id,
             );
         }
+        // These four are no longer accepted upstream, so advertising them would
+        // render a control that does nothing. The client hides what it is not
+        // given, which is why their absence is a safe change and not a break.
+        for key in [
+            SamplingParamKey::TopK,
+            SamplingParamKey::MinP,
+            SamplingParamKey::RepeatPenalty,
+            SamplingParamKey::RepeatLastN,
+        ] {
+            assert!(
+                !model.supported_params.contains(&key),
+                "{} advertises {key:?}, which the catalog does not accept",
+                model.id,
+            );
+        }
     }
+
+    // Display copy, but a wrong family is a lie about what the user is talking
+    // to, and it is the kind of thing that only a test notices.
+    assert_eq!(models[0].family, "gemma");
+    assert_eq!(models[1].family, "deepseek");
 
     let request = stub.only_request().await;
     assert_eq!(request.method.as_str(), "GET");
