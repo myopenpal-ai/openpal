@@ -6,6 +6,15 @@ entry is added.
 
 Format: `date · route · change · compatible with shipped clients?`
 
+## 2026-11-29 — catalog values follow the vendor (ADR-018)
+
+- `GET /v1/cloud-models` · `supportedParams` shrinks from ten to six on both
+  rows (`topK`, `minP`, `repeatPenalty`, `repeatLastN` are gone: the vendor does
+  not accept them, and a slider that does nothing is a lie) · **yes** — the
+  client tolerates a shorter array and hides what it is not given. `family`
+  corrected (`gemma`, `deepseek`) and both descriptions now say they can read
+  images; both are display copy. No field added, renamed, retyped or re-cased.
+
 ## 2026-11-25 — Phase 0 freeze
 
 - `POST /v1/desktop/session` · initial fixture · yes
