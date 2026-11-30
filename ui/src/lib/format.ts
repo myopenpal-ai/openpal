@@ -312,3 +312,23 @@ export function releaseDateLabel(releaseDate?: string | null): string {
     timeZone: "UTC",
   });
 }
+
+/** "Dec 1, 09:00" for a quota reset instant (ISO-8601 UTC), in the user's own
+ * time zone and language; "" for a missing or unparseable value.
+ *
+ * Deliberately says nothing about *whether* the instant is still in the
+ * future: that decision belongs to the caller (see `store.cloudDowngrades`),
+ * because a stale instant must never be printed at all rather than printed
+ * with a caveat. `timeZone` exists only so tests can pin the zone. */
+export function resetTimeLabel(resetsAt: string | null | undefined, timeZone?: string): string {
+  if (!resetsAt) return "";
+  const date = new Date(resetsAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(i18n.language === "fr" ? "fr-FR" : "en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    ...(timeZone ? { timeZone } : {}),
+  });
+}

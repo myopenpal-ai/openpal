@@ -566,6 +566,7 @@
       "restartButton": "Redémarrer le modèle pour appliquer"
     },
     "cloudNoParamsHint": "Ce modèle n'a pas encore indiqué quels réglages de génération il prend en charge, donc aucun n'est affiché pour éviter d'en envoyer un qu'il rejetterait.",
+    "cloudReducedParamsHint": "Certains réglages de génération ne sont pas disponibles pour les modèles en ligne, ils sont donc masqués ici.",
     "sliders": {
       "temperature": {
         "label": "Créativité (température)",
@@ -1262,6 +1263,17 @@
       "learnMoreUrl": "https://findahelpline.com",
       "dismiss": "Ignorer",
       "dismissAriaLabel": "Ignorer le message d'aide en cas de crise"
+    },
+    "cloudBeta": {
+      "label": "La discussion avec un modèle en ligne est en bêta.",
+      "retention": ""
+    },
+    "cloudDowngrade": {
+      "withModelAndTime": "Cette réponse a été produite par {{model}}, car vous avez atteint la limite du jour. Votre limite sera réinitialisée le {{time}}.",
+      "withModel": "Cette réponse a été produite par {{model}}, car vous avez atteint la limite du jour.",
+      "generic": "Cette réponse a été produite par un autre modèle que celui que vous avez choisi.",
+      "dismiss": "Ignorer",
+      "dismissAriaLabel": "Ignorer la note sur le modèle qui a répondu"
     },
     "modelPicker": {
       "switchModel": "Changer de modèle",

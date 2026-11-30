@@ -406,10 +406,18 @@ impl EngineBackend for RemoteBackend {
             return Err(Error::Engine(message));
         }
 
-        crate::sse::drain_sse(response.bytes_stream(), cancel, on_event, |e| {
-            tracing::error!("remote chat stream error: {e}");
-            crate::sse::STREAM_ERROR_MESSAGE.to_string()
-        })
+        // Remote inference proxies one paired desktop's engine, which serves
+        // the model it was told to — no downgrade announcement, same as local.
+        crate::sse::drain_sse(
+            response.bytes_stream(),
+            cancel,
+            crate::sse::DrainOpts::default(),
+            on_event,
+            |e| {
+                tracing::error!("remote chat stream error: {e}");
+                crate::sse::STREAM_ERROR_MESSAGE.to_string()
+            },
+        )
         .await
         .map_err(Error::Engine)
     }

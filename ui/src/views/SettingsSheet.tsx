@@ -5,6 +5,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import FactoryResetConfirm from "../components/FactoryResetConfirm";
 import PinPad from "../components/PinPad";
 import ThemePicker from "../components/ThemePicker";
+import { cloudRetentionSentence } from "../i18n/optional";
 import { api } from "../lib/api";
 import { hasNativeNotifications } from "../lib/appEvents";
 import { formatBytesAtLeast, timeAgo } from "../lib/format";
@@ -30,7 +31,13 @@ import type {
   VoiceInfo,
   WolStatus,
 } from "../lib/types";
-import { experimentalFeaturesOn, remoteInferenceAvailable, useStore, type SettingsSection } from "../state/store";
+import {
+  cloudModelsAvailable,
+  experimentalFeaturesOn,
+  remoteInferenceAvailable,
+  useStore,
+  type SettingsSection,
+} from "../state/store";
 
 /** The settings drafted locally and saved later — see `SettingsSheet`.
  * `userName` is drafted as the field's raw text (never null) and only turned
@@ -2652,8 +2659,19 @@ const ALL_EXPORT_CATEGORIES: ExportCategories = {
  * from another device. */
 export function YourDataSection() {
   const appInfo = useStore((s) => s.appInfo);
+  const account = useStore((s) => s.account);
   const reloadAfterImport = useStore((s) => s.reloadAfterImport);
   const { t } = useTranslation();
+  // The cloud disclosure's permanent home (issue #149): the one-liner above
+  // the composer can be scrolled away, this block is where a user goes to read
+  // it. Gated twice — the account must be able to use cloud models (there is
+  // nothing to disclose for a local-only window), and the retention sentence
+  // must exist. That sentence is published copy owned by the privacy
+  // workstream, so until it lands this block simply isn't rendered: a heading
+  // with nothing under it, or a "learn more" pointing at a page that doesn't
+  // exist, would be worse than the absence.
+  const retention = cloudRetentionSentence();
+  const showCloudDisclosure = cloudModelsAvailable(account) && retention !== "";
   const idPrefix = useId();
   const [include, setInclude] = useState<ExportCategories>(ALL_EXPORT_CATEGORIES);
   // The export's size for `include`, re-asked whenever a box changes and
@@ -2795,6 +2813,12 @@ export function YourDataSection() {
 
   return (
     <>
+      {showCloudDisclosure && (
+        <div className="settings-field">
+          <span className="settings-label">{t("chatView.cloudBeta.label")}</span>
+          <span className="settings-hint">{retention}</span>
+        </div>
+      )}
       <div className="settings-field">
         <span className="settings-label">{t("settingsSheet.diagnostics.dataDir.label")}</span>
         <span className="settings-hint">

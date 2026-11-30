@@ -566,6 +566,7 @@
       "restartButton": "Restart model to apply"
     },
     "cloudNoParamsHint": "This model hasn’t declared which generation settings it supports yet, so none are shown to avoid sending one it would reject.",
+    "cloudReducedParamsHint": "Some generation settings aren’t available for cloud models, so they’re hidden here.",
     "sliders": {
       "temperature": {
         "label": "Creativity (temperature)",
@@ -1262,6 +1263,17 @@
       "learnMoreUrl": "https://findahelpline.com",
       "dismiss": "Dismiss",
       "dismissAriaLabel": "Dismiss crisis support message"
+    },
+    "cloudBeta": {
+      "label": "Cloud chat is in beta.",
+      "retention": ""
+    },
+    "cloudDowngrade": {
+      "withModelAndTime": "This reply used {{model}}, because you’ve reached today’s limit. Your limit resets {{time}}.",
+      "withModel": "This reply used {{model}}, because you’ve reached today’s limit.",
+      "generic": "This reply used a different model than the one you picked.",
+      "dismiss": "Dismiss",
+      "dismissAriaLabel": "Dismiss the note about which model answered"
     },
     "modelPicker": {
       "switchModel": "Switch model",

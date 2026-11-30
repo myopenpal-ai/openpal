@@ -224,6 +224,9 @@ describe("SETTINGS_SEARCH_ENTRIES", () => {
     const leftOut = [
       "settingsSheet.autoUnload.durationLabel", // the slider under Smart model loading
       "settingsSheet.sync.create.doneLabel", // only right after creating a sync group
+      // Not a control at all: the cloud beta/retention disclosure is prose, and
+      // it only renders once the published retention sentence exists.
+      "chatView.cloudBeta.label",
     ];
     const listed = new Set<string>(SETTINGS_SEARCH_ENTRIES.map((e) => e.label));
 

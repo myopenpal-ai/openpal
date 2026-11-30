@@ -57,6 +57,16 @@ pub struct Quota {
     pub used: u64,
     /// Cloud requests included in the current plan.
     pub limit: u64,
+    /// When the backend next resets this quota, ISO-8601 UTC.
+    ///
+    /// Optional and additive: the backend sends it only once it knows its own
+    /// reset instant, so an older response — and the frozen contract fixture —
+    /// parses exactly as before (`#[serde(default)]`), and a response without
+    /// it serializes byte-identically (`skip_serializing_if`). The downgrade
+    /// notice prints it only while it is in the future, so a client that
+    /// booted before a reset never shows a stale instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
 }
 
 /// Streamed by `sign_in` while a device session is in flight.
@@ -545,6 +555,7 @@ mod tests {
             quota: Some(Quota {
                 used: 3,
                 limit: 100,
+                resets_at: None,
             }),
         }
     }

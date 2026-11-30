@@ -1868,6 +1868,48 @@
   color: var(--warn);
 }
 
+/* CloudDowngradeNotice: information, not a warning — no danger or warn tint,
+   because those mean "something is wrong" everywhere else in the app. Soft
+   ink on the sunken surface, the pair styles/contrast.test.ts already holds at
+   4.5:1 in all three palettes. */
+.engine-banner-neutral {
+  background: var(--paper-sunken);
+}
+
+.engine-banner-neutral .engine-banner-text {
+  color: var(--ink-soft);
+}
+
+/* An icon-only dismiss on that sunken surface: .icon-btn's own --ink-faint
+   does not clear the 3:1 non-text floor against it, and its --paper-sunken
+   hover would be invisible here. --ink-soft (>=4.5:1 on every paper) and a
+   raised hover, same reasoning as AutoUnloadTooltip's close glyph. */
+.cloud-downgrade-dismiss.icon-btn {
+  color: var(--ink-soft);
+}
+
+.cloud-downgrade-dismiss.icon-btn:hover {
+  background: var(--paper-raised);
+  color: var(--ink);
+}
+
+/* CloudBetaNotice: a permanent, undismissible line, so it must not compete
+   with the composer. No surface of its own, no border — just soft ink in the
+   composer's own column (720px minus the same 32px gutters), so the sentence
+   starts where the composer's text does. */
+.cloud-beta-notice {
+  max-width: 720px;
+  margin: 0 auto 8px;
+  padding: 0 32px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.cloud-beta-label {
+  font-weight: 600;
+}
+
 /* Banner buttons sit on an already-tinted (warn/danger-soft) background —
    re-applying that same soft tint on hover (the shared .btn-quiet variants'
    default) barely shows. The app's standard sunken-surface hover reads

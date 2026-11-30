@@ -14,6 +14,8 @@ import Markdown from "../components/Markdown";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { useCloseOnOutside } from "../components/Dropdown";
 import FavoriteButton from "../components/FavoriteButton";
+import CloudBetaNotice from "../components/CloudBetaNotice";
+import CloudDowngradeNotice from "../components/CloudDowngradeNotice";
 import SafetyBanner from "../components/SafetyBanner";
 import { ToolConsentCard } from "../components/ToolConsentCard";
 import { AskUserCard } from "../components/AskUserCard";
@@ -30,6 +32,7 @@ import { useStickToBottom } from "../components/useStickToBottom";
 import ProgressBar from "../components/ProgressBar";
 import { api } from "../lib/api";
 import { copyText } from "../lib/clipboard";
+import { downgradeNoticeCopy } from "../lib/downgrade";
 import {
   formatChatStats,
   formatSpeedCompact,
@@ -65,6 +68,7 @@ import {
   type TaskType,
 } from "../lib/types";
 import {
+  activeChatBackend,
   agentToolsAvailable,
   chatModelReady,
   chatRequestFor,
@@ -1311,6 +1315,13 @@ export default function ChatView() {
   const chatError = useStore((s) => s.chatError);
   const safetyAlertEntry = useStore((s) => (active ? s.safetyAlerts[active.id] : undefined));
   const dismissSafetyAlert = useStore((s) => s.dismissSafetyAlert);
+  const cloudMode = useStore((s) => activeChatBackend(s.settings, s.account) === "cloud");
+  const cloudModels = useStore((s) => s.cloudModels);
+  const cloudDowngrade = useStore((s) =>
+    active ? s.cloudDowngrades[active.id] : undefined,
+  );
+  const dismissCloudDowngrade = useStore((s) => s.dismissCloudDowngrade);
+  const account = useStore((s) => s.account);
   const models = useStore((s) => s.models);
   const editMessage = useStore((s) => s.editMessage);
   const retryMessage = useStore((s) => s.retryMessage);
@@ -1326,6 +1337,16 @@ export default function ChatView() {
   // itself when the model is no longer installed.
   const modelName = (id: string) =>
     models.find((m) => m.spec.id === id)?.spec.name ?? id;
+
+  // The served-model notice's inputs, all derived (issue #149):
+  // `downgradeNoticeCopy` owns what can honestly be said, and the store owns
+  // whether it has been dismissed. Nothing here is invented — an unknown
+  // model id resolves to no name, a stale reset instant to no time.
+  const { servedModelName, resetLabel } = downgradeNoticeCopy(
+    cloudDowngrade,
+    cloudModels,
+    account?.quota?.resetsAt,
+  );
 
   const parental = useParentalStatus();
   const locked = parental?.locked ?? false;
@@ -1420,7 +1441,8 @@ export default function ChatView() {
   useEffect(() => {
     if (editingIndex == null || editDraft.trim() === "") return;
     const s = useStore.getState();
-    if (!(s.settings?.autoUnloadEnabled ?? true) || s.settings?.chatBackend === "cloud") return;
+    if (!(s.settings?.autoUnloadEnabled ?? true) || activeChatBackend(s.settings, s.account) === "cloud")
+      return;
     const now = Date.now();
     if (s.engine.type === "running" && now - editTouchRef.current > 5_000) {
       editTouchRef.current = now;
@@ -1877,6 +1899,16 @@ export default function ChatView() {
           visible={isSafetyAlertVisible(safetyAlertEntry)}
           onDismiss={() => active && dismissSafetyAlert(active.id)}
         />
+        {/* Cloud: what happened to this conversation's reply (dismissible,
+            once), then the standing beta line. Safety and the blocking
+            banners stay above both — they outrank an informational notice. */}
+        <CloudDowngradeNotice
+          visible={cloudDowngrade !== undefined && !cloudDowngrade.dismissed}
+          servedModelName={servedModelName}
+          resetLabel={resetLabel}
+          onDismiss={() => active && dismissCloudDowngrade(active.id)}
+        />
+        <CloudBetaNotice visible={cloudMode} />
       </div>
       {/* The element the composer glides on (see useComposerGlide). A wrapper
           rather than a ref into Composer, which stays mounted at this spot so
@@ -2182,11 +2214,12 @@ function ModelQuickPicker({
  * alone (the override mechanism — no separate flag needed). */
 function useTriageAutopilot(draft: string, currentModelId: string | null) {
   const settings = useStore((s) => s.settings);
+  const account = useStore((s) => s.account);
   const updateGeneration = useStore((s) => s.updateGeneration);
   const useModel = useStore((s) => s.useModel);
   const smartModelRouterOn = useStore((s) => smartModelRouterAvailable(s.plugins));
 
-  const cloudMode = settings?.chatBackend === "cloud";
+  const cloudMode = activeChatBackend(settings, account) === "cloud";
   const autoPickSampling = settings?.autoPickSampling ?? true;
 
   // Model-switch state: only meaningful while smartModelRouterOn — the Smart
@@ -2350,6 +2383,7 @@ function Composer({ locked }: { locked: boolean }) {
   const setAgentTools = useStore((s) => s.setAgentTools);
   const models = useStore((s) => s.models);
   const settings = useStore((s) => s.settings);
+  const account = useStore((s) => s.account);
   const setNotice = useStore((s) => s.setNotice);
   // The engine gate: while the active engine build is declared unsafe, chat
   // and model usage are blocked (see `engineBlockedTag` in `finishBoot`).
@@ -2428,7 +2462,7 @@ function Composer({ locked }: { locked: boolean }) {
   // backend already degrades gracefully if this were reached anyway, but a
   // dead toggle is worse than a labeled-unavailable one — so on Android the
   // item shows even with no plugin to back it.
-  const cloudMode = settings?.chatBackend === "cloud";
+  const cloudMode = activeChatBackend(settings, account) === "cloud";
   const webSearchReady = webSearchAvailable(plugins);
   const webSearchUsable = webSearchReady && !cloudMode && !isAndroid;
   const webSearchOn = webSearchUsable && webSearch;
@@ -2773,7 +2807,8 @@ function Composer({ locked }: { locked: boolean }) {
       return;
     }
     const s = useStore.getState();
-    if (!(s.settings?.autoUnloadEnabled ?? true) || s.settings?.chatBackend === "cloud") return;
+    if (!(s.settings?.autoUnloadEnabled ?? true) || activeChatBackend(s.settings, s.account) === "cloud")
+      return;
 
     const now = Date.now();
     if (s.engine.type === "running" && now - typingTouchRef.current > 5_000) {

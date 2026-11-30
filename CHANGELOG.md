@@ -21,6 +21,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Writing Tools' editing surface is reworked: Correct marks each error in place on one editable surface and writes a suggestion in when it is activated (no tracked-changes pane, no second original box), corrections separated only by whitespace are one suggestion, and the result actions — Keep all, Discard all, Copy, Download, Clear — are named icons. The standalone Improve screen is one box too — your draft and the rewritten message share the same textarea, and Restore puts your own wording back — and offers Natural, Professional, Direct or a Custom tone whose instructions are remembered across restarts; the composer's inline Improve keeps its one-shot, single-tone behaviour.
 - Correct mode leaves the writer's punctuation and personal style untouched, fixing punctuation only when it is plainly broken (such as mismatched quotation marks), instead of restyling the text.
 - re-vendor the cloud catalog with six params
+- Cloud chat announces itself as a beta, names the model that actually answered when a daily cap substitutes a smaller one (with the reset time), and hides the generation sliders a cloud model does not support instead of leaving them silently inert; a signed-out window now chats locally again rather than queueing cloud turns.
 
 ## [0.2.0] - 2026-11-16
 

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import "../i18n";
 import ChatView from "./ChatView";
 import { useStore } from "../state/store";
-import type { Conversation, EngineStatus, ModelInfo, Settings } from "../lib/types";
+import type { Account, Conversation, EngineStatus, ModelInfo, Settings } from "../lib/types";
 import { DEFAULT_SAMPLING } from "../lib/types";
 
 const RUNNING = {
@@ -46,9 +46,22 @@ const installed = {
 
 const useModel = vi.fn(async () => {});
 
-function show(settings: Partial<Settings> = {}, engine: EngineStatus = RUNNING) {
+/** An account cloud chat is actually live for — the stored `chatBackend`
+ * preference alone is not enough (see `activeChatBackend`). */
+const CLOUD_ACCOUNT: Account = {
+  email: "a@example.com",
+  tier: "pro",
+  capabilities: ["cloud-models"],
+};
+
+function show(
+  settings: Partial<Settings> = {},
+  engine: EngineStatus = RUNNING,
+  account: Account | null = null,
+) {
   useStore.setState({
     engine,
+    account,
     settings: {
       autoUnloadEnabled: true,
       chatBackend: "local",
@@ -128,7 +141,7 @@ describe("typing in the composer never loads the model", () => {
   });
 
   it("with the cloud backend", async () => {
-    const { user, box } = show({ chatBackend: "cloud" }, { type: "stopped" });
+    const { user, box } = show({ chatBackend: "cloud" }, { type: "stopped" }, CLOUD_ACCOUNT);
 
     await user.type(box, "hello");
 

@@ -623,10 +623,19 @@ impl EngineBackend for SubprocessBackend {
             return Err(Error::Engine(message.to_string()));
         }
 
-        crate::sse::drain_sse(response.bytes_stream(), cancel, on_event, |e| {
-            tracing::error!("chat stream error: {e}");
-            crate::sse::STREAM_ERROR_MESSAGE.to_string()
-        })
+        // The local engine can't serve a reply with any other model — it has
+        // one loaded — so `DrainOpts::default()` (no downgrade announcement)
+        // is the whole story here, even though its chunks carry `model`.
+        crate::sse::drain_sse(
+            response.bytes_stream(),
+            cancel,
+            crate::sse::DrainOpts::default(),
+            on_event,
+            |e| {
+                tracing::error!("chat stream error: {e}");
+                crate::sse::STREAM_ERROR_MESSAGE.to_string()
+            },
+        )
         .await
         .map_err(Error::Engine)
     }

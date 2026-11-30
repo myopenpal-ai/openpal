@@ -25,6 +25,13 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+/// The response header that announces a reply served by a model other than
+/// the one requested. Deliberately a bare reason token (`pro-daily-cap`) —
+/// the served id comes from the stream's own `model` field when present, and
+/// the reset instant from the account's quota, so this header never has to
+/// grow a grammar nothing pins.
+const DOWNGRADED_HEADER: &str = "X-OpenPal-Downgraded";
+
 /// A named [`SamplingParams`] field a cloud model's underlying provider may
 /// or may not accept. Variant names mirror `SamplingParams`'s own field
 /// names (and, via the shared `camelCase` casing, its JSON keys exactly) so
@@ -162,10 +169,28 @@ pub async fn chat_stream(
         return Err(Error::Cloud(message.to_string()));
     }
 
-    crate::sse::drain_sse(response.bytes_stream(), cancel, on_event, |e| {
-        tracing::error!("cloud chat stream error: {e}");
-        crate::sse::STREAM_ERROR_MESSAGE.to_string()
-    })
+    // Read the downgrade announcement before the body: it must reach the UI
+    // even if the stream produces nothing (the notice is about *which* model
+    // answered, not about the text). A bare reason is all we need here — the
+    // served id, when the backend sends one, arrives on the first chunk.
+    let downgrade_reason = response
+        .headers()
+        .get(DOWNGRADED_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+
+    crate::sse::drain_sse(
+        response.bytes_stream(),
+        cancel,
+        crate::sse::DrainOpts { downgrade_reason },
+        on_event,
+        |e| {
+            tracing::error!("cloud chat stream error: {e}");
+            crate::sse::STREAM_ERROR_MESSAGE.to_string()
+        },
+    )
     .await
     .map_err(Error::Cloud)
 }

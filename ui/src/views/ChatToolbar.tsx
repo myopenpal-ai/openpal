@@ -10,7 +10,7 @@ import {
   type SamplingParamKey,
   type SamplingParams,
 } from "../lib/types";
-import { useStore } from "../state/store";
+import { activeChatBackend, useStore } from "../state/store";
 
 const SlidersIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -75,6 +75,26 @@ function SliderField({
   );
 }
 
+/** Which explanatory line, if any, the Generation panel shows for the
+ * selected model's declared sampling support.
+ *
+ * A cloud model declares a strict subset of the local panel's controls (the
+ * provider may not accept topK/minP/repeatPenalty/repeatLastN at all), so the
+ * slider is simply absent rather than broken. Two hints cover it: `"none"`
+ * when the model declared nothing at all, `"reduced"` when it declared some
+ * but not all — the second is what explains four missing controls as expected
+ * rather than as a bug. `null` means say nothing, and local mode is always
+ * `null`: llama.cpp honors every field uniformly, so the full panel is the
+ * real thing, not a truncation. */
+export function samplingSupportHint(
+  cloudMode: boolean,
+  supported: ReadonlySet<SamplingParamKey>,
+): "none" | "reduced" | null {
+  if (!cloudMode) return null;
+  if (supported.size === 0) return "none";
+  return SAMPLING_PARAM_KEYS.some((key) => !supported.has(key)) ? "reduced" : null;
+}
+
 /**
  * Per-conversation generation tuning: llama.cpp's standard sampling knobs
  * plus context length. Every change applies to the active conversation at
@@ -89,6 +109,7 @@ function GenerationPanel() {
   const models = useStore((s) => s.models);
   const cloudModels = useStore((s) => s.cloudModels);
   const settings = useStore((s) => s.settings);
+  const account = useStore((s) => s.account);
   const engine = useStore((s) => s.engine);
   const engineBusy = useStore((s) => s.engineBusy);
   const runningContextLength = useStore((s) => s.runningContextLength);
@@ -103,7 +124,9 @@ function GenerationPanel() {
   // A cloud model has no local llama-server process for this app to launch
   // with a `-c` flag — its context window is a fixed, shared setting on the
   // backend, not something this conversation can change or "restart" into.
-  const cloudMode = settings?.chatBackend === "cloud";
+  // Usable, not merely selected: a signed-out window chats locally (see
+  // `activeChatBackend`), so it also gets the local panel and no cloud hints.
+  const cloudMode = activeChatBackend(settings, account) === "cloud";
 
   // Local llama.cpp honors every SamplingParams field uniformly, so a local
   // chat always gets the full panel. A cloud model's underlying provider
@@ -120,6 +143,7 @@ function GenerationPanel() {
     cloudMode ? (selectedCloudModel?.supportedParams ?? []) : SAMPLING_PARAM_KEYS,
   );
   const show = (key: SamplingParamKey) => supportedParams.has(key);
+  const paramsHint = samplingSupportHint(cloudMode, supportedParams);
 
   const selectedSpec = models.find((m) => m.spec.id === settings?.selectedModelId)?.spec;
   const contextOptions = CONTEXT_LENGTH_OPTIONS.filter(
@@ -166,8 +190,12 @@ function GenerationPanel() {
         </p>
       )}
 
-      {cloudMode && supportedParams.size === 0 && (
+      {paramsHint === "none" && (
         <p className="settings-hint">{t("chatToolbar.cloudNoParamsHint")}</p>
+      )}
+
+      {paramsHint === "reduced" && (
+        <p className="settings-hint">{t("chatToolbar.cloudReducedParamsHint")}</p>
       )}
 
       {show("temperature") && (
