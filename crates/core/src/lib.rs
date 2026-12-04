@@ -105,3 +105,5 @@ pub mod update_portable;
 pub mod writing_tools;
 
 pub use error::{Error, Result};
+
+// scratch probe for #162 post-merge auto-bump validation (branch will be deleted)
