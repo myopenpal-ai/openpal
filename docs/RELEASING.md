@@ -96,7 +96,7 @@ The gate distinguishes "no bump at all" from an author decision (a wrong bucket
 or conflicting `release:` labels get guidance, never a silent override). When a
 PR changes user-facing code, carries no `[no release]` opt-out, and the
 workspace version did **not** increase since the merge-base, `version-bump.yml`
-bumps it itself: one commit pushed to the PR head —
+bumps it itself: one GitHub-signed commit placed on the PR **head tip** —
 `chore(release): auto-bump workspace version to vX.Y.Z` — performing the exact
 rewrite `node scripts/bump-version.mjs --bump <bucket> --notes "<PR title>"`
 would (same `Cargo.toml` / `Cargo.lock` / `plugins/*/plugin.json` /
@@ -110,6 +110,31 @@ anything else → patch); the `## [Unreleased]` line is the PR title with its
 Conventional-Commits `type(scope):` prefix stripped. The scheme is idempotent:
 once the bump commit is in the PR's history the check passes, and the
 merge-queue run needs no further action.
+
+The commit satisfies `main`'s `required_signatures` rule without any signing
+key in CI: it is created through the GitHub GraphQL API
+(`createCommitOnBranch`) with `RELEASE_PUSH_TOKEN`, and **GitHub signs commits
+made that way itself**. The earlier design imported `GIT_SIGNING_KEY` into this
+workflow, which was wrong for one specific reason: `version-bump.yml` runs on
+`pull_request`, so the YAML it executes is the PR's own copy, and the job also
+runs `scripts/bump-version.mjs` from the PR's checkout — a key there is one
+edited script away from any collaborator who can push a branch. The release
+key stays in the tag workflows (`rolling.yml` / `make-release.yml`), which only
+ever run trusted refs. `expectedHeadOid` is `pull_request.head.sha`, so the
+write is a compare-and-swap and the commit is built on the PR head tip, never
+on the ephemeral `refs/pull/N/merge` commit that `GITHUB_SHA` points at, so no
+merge commit enters the branch. The step also refuses to run when the PR head
+is the default branch, so the PAT can never write to `main` outside the merge
+queue. A later run on the bumped head asks the GitHub API (not
+`git verify-commit`) and fails **red** if any auto-bump commit on the PR is not
+`verified: true`, has more than one parent, or the `BASE_SHA..head` range
+contains a merge commit (a bump built on `refs/pull/N/merge` leaves that merge
+commit in the branch). That check cannot live only in the pushing run because
+the re-triggered run cancels it (both share the `version-bump-refs/pull/N/merge`
+concurrency group). Consequence to expect when reviewing: the bump commit is
+**authored by the `RELEASE_PUSH_TOKEN` owner**, not by `github-actions[bot]` —
+the API signs as the caller. It disappears at squash-merge like any other
+branch commit.
 
 This is a convenience, not a licence to ignore the table — review the bot's
 commit like any other, and the automation only fires for the "forgot to bump"
@@ -261,7 +286,9 @@ Everything below is the whole job; there are no unrecorded steps.
     on a schedule or if it ever leaks.
   Without it, tag pushes are rejected by the `v*`/`b*` ruleset's
   `required_signatures` — the workflows fail at the signing step with a
-  message naming the missing secret.
+  message naming the missing secret. It is **not** read by `version-bump.yml`:
+  the auto-bump commit is signed by GitHub itself (see above), and that
+  workflow must never see this key because it executes PR-authored YAML.
 - The updater signing keypair's Actions secrets configured on the repo (they
   gate the release pipeline — see below):
   - `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — the
@@ -610,7 +637,12 @@ curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/engine-late
   credential whose pushes trigger CI (which `GITHUB_TOKEN` never can — scope it
   to this one repository and rotate before it lapses), and the key is what lets
   CI-created tags satisfy the signed-tag ruleset (register its public half on
-  your GitHub account; rotate it on a schedule or if it ever leaks).
+  your GitHub account; rotate it on a schedule or if it ever leaks). The token
+  now also **creates the auto-bump commit** (`createCommitOnBranch`, so GitHub
+  signs it) — grant it `Contents: write` and GraphQL access, and note the bump
+  commit is authored by the token's owner. `GIT_SIGNING_KEY` is deliberately
+  not imported by `version-bump.yml`: that workflow runs PR-authored YAML, so
+  the release key is kept to the tag workflows.
 - The draft release is the intentional soft-launch gate from the auto-updater
   plan; nothing reaches users until the human promotion in step 5. The
   per-target smoke gate is the quality gate in front of it — a smoke failure

@@ -56,7 +56,12 @@ drift silently.
 - **Commits on `main` must be signed.** The ruleset enforces
   `required_signatures`, so an unsigned commit blocks the merge queue. Configure
   SSH signing once — see
-  [CONTRIBUTING.md](CONTRIBUTING.md#commit-signing-required).
+  [CONTRIBUTING.md](CONTRIBUTING.md#commit-signing-required). CI's auto-bump is
+  no exception: `version-bump.yml` creates the bump commit through the GitHub
+  API (`createCommitOnBranch`), so GitHub signs it itself. That workflow runs
+  on `pull_request` — the PR's own copy of the YAML, with the PR's scripts in
+  the checkout — so it must **not** import `GIT_SIGNING_KEY`; the release key
+  stays in the tag workflows.
 - **A user-facing change bumps the version in the same PR.** Run
   `node scripts/bump-version.mjs --bump patch|minor|major --notes "…"`. Changes
   confined to `docs/`, `*.md`, `.github/` or `scripts/` are exempt, and
