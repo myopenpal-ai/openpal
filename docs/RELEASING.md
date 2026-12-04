@@ -133,8 +133,18 @@ branch scripts, so it cannot be edited into a secret printer by a PR.
 `expectedHeadOid` is the PR head tip, so the write is a compare-and-swap and the
 commit is built on the PR head tip, never on the ephemeral
 `refs/pull/N/merge` commit, so no merge commit enters the branch. The step
-also refuses to run when the PR head is the default branch, so the PAT can
-never write to `main` outside the merge queue. A later gate run on the bumped
+also refuses to run when the PR head is **any protected branch**, so the PAT
+can never write to `main` — or to a branch that later gains protection —
+outside the merge queue. It asks GitHub for the branch GitHub itself reports as
+the PR head (`GET /repos/{owner}/{repo}/branches/{branch}` → `.protected`),
+never a string from the event payload. On this repo that flag does report
+ruleset-only protection (`branches/main` returns `protected: true` while the
+legacy `/branches/main/protection` endpoint 404s), so `main`'s ruleset is
+covered. The lookup needs only **Metadata: read**, which the workflow's
+`GITHUB_TOKEN` has implicitly, so no secret or environment scope is involved;
+if the lookup itself fails, the workflow refuses rather than writing blind. The
+default branch is refused as well, without the API, in case that flag ever
+cannot be read. A later gate run on the bumped
 head asks the GitHub API (not `git verify-commit`) and fails **red** if any
 auto-bump commit on the PR is not `verified: true`, has more than one parent, or
 the `BASE_SHA..head` range contains a merge commit (a bump built on

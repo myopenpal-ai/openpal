@@ -15,10 +15,17 @@
 #
 # The commit is created with `createCommitOnBranch`, so GitHub signs it and
 # main's required_signatures rule passes with no signing key on the runner.
-# `expectedHeadOid` is the PR head tip, making the write a compare-and-swap; a
-# PR head that is the default branch is refused. The push re-triggers the PR's
-# checks; this workflow then waits for the gate to appear on the new head and
-# fails red if it never does (issue #131). The re-run is the green check.
+# `expectedHeadOid` is the PR head tip, making the write a compare-and-swap. A
+# PR head that is any protected branch is refused before anything is prepared
+# (issue #164): the guard asks
+# `GET /repos/{owner}/{repo}/branches/{branch}` for the `.protected` flag,
+# which does report ruleset-only protection on this repo, so a branch protected
+# only by a ruleset still cannot receive a bump outside the merge queue. The
+# lookup needs only Metadata: read, which every GITHUB_TOKEN has implicitly, so
+# no secret is involved. The default branch is refused as well, without the
+# API, in case that flag cannot be read. The push re-triggers the PR's checks;
+# this workflow then waits for the gate to appear on the new head and fails red
+# if it never does (issue #131). The re-run is the green check.
 name: version-bump-autofix
 
 on:
@@ -107,11 +114,13 @@ jobs:
           pr_title=$(jq -r '.title' <<<"$pr_json")
           pr_labels=$(jq -r '[.labels[].name] | join(" ")' <<<"$pr_json")
 
-          # Never write to the default branch. The PAT can write any
-          # unprotected branch, and a PR can be opened with the default branch
+          # Never write to a branch that is protected. The PAT can write any
+          # unprotected branch, and a PR can be opened with a protected branch
           # as its head (against any other base), so this guard keeps a bump
-          # from landing on main outside the merge queue. Issue #164 tracks
-          # extending this to every protected branch.
+          # from landing on main — or on any branch that later gains
+          # protection — outside the merge queue. The protection half is
+          # issue #164; the default branch stays refused regardless, so the
+          # guard still works if the protection lookup is unavailable.
           default_branch=$(jq -r '.repository.default_branch' "$GITHUB_EVENT_PATH")
           if [[ -z "$default_branch" || "$head_ref" == "$default_branch" ]]; then
             echo "::error::refusing to auto-bump: the PR head is the default branch (${default_branch:-could not be resolved}) — a bump must land on a normal branch and go through the merge queue"
@@ -199,6 +208,40 @@ jobs:
               exit 0
               ;;
           esac
+
+      # Deliberately after the decision, not in "Resolve PR context": this
+      # workflow fires on any gate failure, and a protected head with an
+      # unrelated failure (a wrong bucket, a [no release] contradiction) must
+      # not turn this job red when nothing was ever going to be written. Here
+      # the write is imminent, so a protected head is refused.
+      #
+      # The head ref is the one GitHub reports for the PR (already
+      # cross-checked against headRefOid above), never a client-supplied
+      # string. `branches/{branch}.protected` reports ruleset-only protection
+      # on this repo — main returns protected: true while the legacy
+      # /branches/main/protection endpoint 404s — and needs only Metadata:
+      # read, which GITHUB_TOKEN has implicitly; no secret is involved. An
+      # unreadable result refuses rather than writing blind. No bump has been
+      # prepared and nothing has been written to the branch at this point.
+      - name: Refuse a protected PR head
+        if: steps.decide.outputs.bump_bucket != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ steps.context.outputs.head_ref }}
+        run: |
+          set -euo pipefail
+
+          encoded_ref=$(jq -rn --arg b "$HEAD_REF" '$b|@uri')
+          if ! protected=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${encoded_ref}" \
+            --jq '.protected' 2>/tmp/head-protection-error); then
+            cat /tmp/head-protection-error >&2
+            echo "::error::could not determine whether the PR head branch ${HEAD_REF} is protected — refusing to write blind (docs/RELEASING.md)"
+            exit 1
+          fi
+          if [[ "$protected" == "true" ]]; then
+            echo "::error::refusing to auto-bump: the PR head branch ${HEAD_REF} is protected — a bump must land on a normal branch and go through the merge queue (docs/RELEASING.md)"
+            exit 1
+          fi
 
       # A local commit only: it exists so the gate can be replayed against a
       # real tree and so the next step can read the exact blob contents. The
