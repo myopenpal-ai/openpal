@@ -44,9 +44,10 @@
 #
 # The bucket is the declared `release:` label when one is present, else the
 # suggestion the check would print (the PR title's conventional type); the
-# CHANGELOG.md line is the PR title. Forks and the merge-queue ref
-# (gh-readonly-queue/…, which no one can push to) keep the old behaviour: the
-# run fails naming the bump command and no push is attempted.
+# CHANGELOG.md line is the PR title. Forks, the merge-queue ref
+# (gh-readonly-queue/…, which no one can push to), and a PR whose head is any
+# protected branch keep the old behaviour: the run fails naming the bump
+# command and no push is attempted.
 #
 # This is a REQUIRED check on main and deliberately has NO workflow-level
 # `paths` filter (a required check whose workflow is skipped stays "Expected"
