@@ -606,28 +606,58 @@ deliberately trail `/releases/latest`.
 
 **How.** Actions → **promote-lts** → Run workflow with `tag = vX.Y.Z`
 (dispatch-only; there is no schedule). It refuses anything but a plain
-published `vX.Y.Z` carrying all five Portable assets, then:
+published `vX.Y.Z` carrying all five Portable assets (completed, non-empty)
+plus `latest.json`, then:
 
-1. copies the five already-built, signed assets to `lts` with `--clobber`
+1. checks **provenance**, not just copy fidelity: each downloaded bundle is
+   re-hashed against the source release's signed `latest.json` — the record
+   the per-target smoke gate validated — so a truncated download or an asset
+   swapped after signing is refused before `lts` is touched;
+2. copies the five already-built, signed assets to `lts` with `--clobber`
    (nothing is rebuilt or re-signed);
-2. generates `lts.json` from the copied bytes and uploads it **last**, so the
+3. generates `lts.json` from the copied bytes and uploads it **last**, so the
    index only ever describes assets that are already in place;
-3. verifies every public URL, compares GitHub's stored SHA-256 digest for each
+4. deletes any asset outside the expected six, then publishes/refreshes the
+   release with `--draft=false --prerelease=false --latest=false`; a channel
+   that has to be created is made as a **draft** first, so it only becomes
+   public once complete;
+5. verifies every public URL, compares GitHub's stored SHA-256 digest for each
    asset with the source bytes, and fails if `/releases/latest` resolves to
    `lts`.
 
 It is idempotent: re-running repairs a promotion that died midway, and
 dispatching the previous `v*` tag rolls the channel back. Runs are serialized
-by a concurrency group, so two promotions can never interleave.
+by a concurrency group, so two promotions can never interleave. The job targets
+the **`lts-release` environment**, whose *deployment branches and tags* policy
+is `main` only — a server-side gate that a modified copy of the workflow
+dispatched from a branch cannot bypass, unlike the workflow's own `github.ref`
+check. Provision it once (idempotent, admin token):
+
+```bash
+gh api -X PUT repos/myopenpal-ai/openpal/environments/lts-release --input - <<'JSON'
+{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+gh api -X POST repos/myopenpal-ai/openpal/environments/lts-release/deployment-branch-policies \
+  -f name=main -f type=branch
+```
+
+**Preconditions.** The promoted cut must be the **Lite** build: a
+model-bundled stable ships Linux `OpenPal-portable-*.tar.gz` instead of a bare
+`.AppImage` (`bundler/src/portable.rs`), so the five-asset check fails — by
+design, since the site's URLs name the Lite artifacts. GitHub **release
+immutability must stay disabled** for this repo: `--clobber` replaces a
+published release's assets, and immutability would reject every promotion.
 
 **Guardrails.** The `lts` tag is created once (`--target main`) and never
-moved; every promotion replaces assets only. The five assets are replaced one
-at a time, so a download attempted *during* a promotion can briefly fail —
-re-run the workflow and the channel converges. Unlike `v*`/`b*`, `lts` is not
-covered by the signed, immovable release-tag ruleset (it is a channel pointer,
-not a version tag), so "create once, never move" is enforced by the workflow,
-not by GitHub. `feed-health.yml` alarms nightly if the channel stops
-resolving:
+moved; every promotion replaces assets only. `gh release upload --clobber`
+deletes an asset *before* re-uploading it, so a download attempted during a
+promotion can 404 for a few seconds, and a failed upload leaves that asset
+missing until the run is repeated — re-run the workflow and the channel
+converges; nothing is lost, because the `v*` sources are immovable. Unlike
+`v*`/`b*`, `lts` is not covered by the signed, immovable release-tag ruleset
+(it is a channel pointer, not a version tag), so "create once, never move" is
+enforced by the environment + workflow, not by GitHub. `feed-health.yml` alarms
+nightly if the index **or any of the five bundles** stops resolving:
 
 ```bash
 curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json

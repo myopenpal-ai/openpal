@@ -24,14 +24,25 @@
 # Guardrails:
 # - only a published, non-prerelease `vX.Y.Z` is accepted (drafts and `b*`
 #   nightlies are invisible to `/releases/latest` and must never reach LTS);
-# - all five stable Portable assets must exist on that release — a trimmed
-#   `STABLE_TARGETS` cut, or any partial build, fails before `lts` is touched;
+# - all five stable Portable assets must exist on that release, uploaded and
+#   non-empty — a trimmed `STABLE_TARGETS` cut, or any partial build, fails
+#   before `lts` is touched;
+# - provenance, not just copy fidelity: the bytes are re-hashed and compared
+#   against the source release's signed `latest.json` (the same manifest the
+#   per-target smoke gate verified) before anything is uploaded, so a
+#   truncated download or an asset swapped after signing is refused;
 # - runs are serialized by a concurrency group, so two promotions can never
 #   interleave their asset uploads and leave a mixed channel;
-# - the run verifies every public URL, compares GitHub's stored SHA-256
-#   digest for each asset with the bytes it copied, and proves `lts.json`
-#   byte-for-byte. Re-running is the repair path for a promotion that died
-#   midway; dispatching an older `v*` tag is the rollback.
+# - the job targets the `lts-release` environment, whose deployment branch
+#   policy is `main` only — a server-side gate the workflow file cannot edit,
+#   unlike the "refuse from anything but main" step below;
+# - the release is (re)published only after its five assets and `lts.json` are
+#   in place, and any asset outside the expected six is deleted first, so the
+#   public channel never shows a partial set or a stray upload;
+# - the run verifies every public URL and compares GitHub's stored SHA-256
+#   digest for each asset with the bytes it copied. Re-running is the repair
+#   path for a promotion that died midway; dispatching an older `v*` tag is
+#   the rollback.
 name: promote-lts
 
 on:
@@ -64,6 +75,11 @@ jobs:
   promote:
     name: promote ${{ inputs.tag }} to lts
     runs-on: ubuntu-latest
+    # Server-side trust boundary: the environment's deployment branch policy
+    # allows `main` only, so a modified copy of this workflow dispatched from a
+    # branch cannot obtain `contents: write` and rewrite the public channel.
+    # Set it once in Settings → Environments → `lts-release` (docs/RELEASING.md).
+    environment: lts-release
     permissions:
       contents: write
     timeout-minutes: 30
@@ -79,8 +95,12 @@ jobs:
       # rewrite what every website visitor downloads.
       - name: Refuse to publish from anything but main
         if: github.ref != 'refs/heads/main'
+        env:
+          # Through the environment, never interpolated: a branch name may
+          # contain `$(…)`, which would run as shell inside this job.
+          REF: ${{ github.ref }}
         run: |
-          echo "::error::promote-lts replaces the public lts download channel — refusing to run from ${{ github.ref }}. Dispatch on main."
+          echo "::error::promote-lts replaces the public lts download channel — refusing to run from $REF. Dispatch on main."
           exit 1
 
       # Validate everything before touching `lts`: the source tag, its state,
@@ -119,16 +139,27 @@ jobs:
             if ! jq -e --arg n "$file" '.assets | any(.name == $n)' <<<"$meta" >/dev/null; then
               echo "::error::$tag is missing $file — a release without all five stable Portable assets cannot become LTS (a trimmed STABLE_TARGETS run is not promotable)."
               missing=1
+            # An interrupted upload can leave an asset record in state
+            # `starter`/`open` with no bytes. Never promote a placeholder.
+            elif ! jq -e --arg n "$file" \
+              '.assets[] | select(.name == $n) | (.state == "uploaded" and .size > 0)' <<<"$meta" >/dev/null; then
+              echo "::error::$tag/$file is not a completed, non-empty upload — refusing to copy a placeholder."
+              missing=1
             fi
           done
           if [[ "$missing" != "0" ]]; then
             exit 1
           fi
-          echo "✓ $tag is a published stable release with all five Portable assets."
+          if ! jq -e '.assets | any(.name == "latest.json")' <<<"$meta" >/dev/null; then
+            echo "::error::$tag has no latest.json, so its artifacts cannot be tied to the signed manifest the smoke gate verified — refusing to promote."
+            exit 1
+          fi
+          echo "✓ $tag is a published stable release with all five completed Portable assets and latest.json."
 
-      # Copy, publish, and index. `lts.json` is uploaded last so the index only
-      # ever describes assets that are already in place.
-      - name: Promote assets and publish lts.json
+      # Copy, verify provenance, index, and publish. Nothing below touches
+      # `lts` until the downloaded bytes are proven to be the bytes the source
+      # release signed and smoke-tested.
+      - name: Download the source assets
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -139,8 +170,11 @@ jobs:
           rm -rf "$work"
           mkdir -p "$work/src"
 
-          echo "Downloading the five assets from $tag…"
-          gh release download "$tag" --repo "$REPO" -p 'OpenPal-portable-*' -D "$work/src"
+          # `latest.json` comes along as the provenance anchor (next step); it
+          # is never uploaded to `lts` — the channel's own index is `lts.json`.
+          echo "Downloading the five assets + latest.json from $tag…"
+          gh release download "$tag" --repo "$REPO" \
+            -p 'OpenPal-portable-*' -p 'latest.json' -D "$work/src"
           for pair in $LTS_SPEC; do
             file="${pair#*:}"
             if [[ ! -f "$work/src/$file" ]]; then
@@ -149,24 +183,74 @@ jobs:
             fi
           done
 
+      # Provenance: the run must copy the artifacts the source release signed,
+      # not merely whatever bytes reached this runner. `latest.json` is the
+      # record the per-target smoke gate validated (version, sha256, minisign
+      # signature), so re-hashing each downloaded file against it refuses a
+      # truncated download, a mid-run asset swap, or a hand-uploaded binary.
+      - name: Verify the assets match the signed latest.json
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG//[[:space:]]/}"
+          version="${tag#v}"
+          work="$RUNNER_TEMP/lts-promote"
+          manifest="$work/src/latest.json"
+
+          if [[ ! -f "$manifest" ]]; then
+            echo "::error::$tag has no latest.json — refusing to promote artifacts that cannot be tied to the signed manifest."
+            exit 1
+          fi
+          if ! jq -e --arg v "$version" '.version == $v' "$manifest" >/dev/null; then
+            echo "::error::$tag/latest.json declares version $(jq -r '.version // "?"' "$manifest"), not $version — it does not describe this release."
+            exit 1
+          fi
+
+          for pair in $LTS_SPEC; do
+            target="${pair%%:*}"
+            file="${pair#*:}"
+            want="$(jq -r --arg t "$target" '.portable[$t].sha256 // empty' "$manifest")"
+            url="$(jq -r --arg t "$target" '.portable[$t].url // empty' "$manifest")"
+            if [[ -z "$want" ]]; then
+              echo "::error::$tag/latest.json has no portable entry for $target — this release did not sign all five and cannot become LTS."
+              exit 1
+            fi
+            if [[ "$url" != */"$file" ]]; then
+              echo "::error::$tag/latest.json maps $target to ${url:-<none>}, not $file."
+              exit 1
+            fi
+            got="$(sha256sum "$work/src/$file" | awk '{print $1}')"
+            if [[ "$got" != "$want" ]]; then
+              echo "::error::$file does not match the signed latest.json for $tag (manifest sha256:$want, downloaded sha256:$got)."
+              exit 1
+            fi
+            echo "✓ $file matches latest.json (sha256:$want)"
+          done
+
+      - name: Promote assets and publish lts.json
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG//[[:space:]]/}"
+          work="$RUNNER_TEMP/lts-promote"
+
           if gh release view lts --repo "$REPO" >/dev/null 2>&1; then
             # Idempotent rerun: the release (and its tag) stays exactly where
             # it is — only its assets are replaced below.
             echo "lts release already exists — replacing assets only; its tag is never moved."
-            if [[ "$(gh release view lts --repo "$REPO" --json isDraft -q .isDraft)" == "true" ]]; then
-              echo "Un-drafting the existing lts release…"
-              gh release edit lts --repo "$REPO" --draft=false
-            fi
           else
-            echo "Creating the lts release (target main, never latest)…"
-            gh release create lts --repo "$REPO" --target main \
+            # Created as a DRAFT: the public channel appears only when it is
+            # complete and indexed, one `gh release edit` at the end. A draft
+            # is invisible to /releases/latest by definition.
+            echo "Creating the lts release as a draft (target main)…"
+            gh release create lts --repo "$REPO" --draft --target main \
               --title "OpenPal LTS" \
-              --notes "Stable LTS channel. Assets are replaced when a new LTS is promoted." \
-              --latest=false
+              --notes "Stable LTS channel. Assets are replaced when a new LTS is promoted."
           fi
-          # Re-asserted on every run: /releases/latest is the in-app updater
-          # feed and must never point at this channel.
-          gh release edit lts --repo "$REPO" --latest=false
 
           echo "Uploading the five Portable assets with --clobber…"
           # The files are the already-signed bytes from the source release;
@@ -203,6 +287,30 @@ jobs:
 
           echo "Uploading lts.json…"
           gh release upload lts --repo "$REPO" --clobber "$work/lts.json"
+
+          # The channel is exactly the five bundles plus the index. A release
+          # that already existed (or was created by hand) must not carry a
+          # stray asset: the public site links, and users run, whatever is
+          # here. Removed before the release is published, so a draft can never
+          # expose a planted artifact.
+          expected=" $(for pair in $LTS_SPEC; do printf '%s ' "${pair#*:}"; done)lts.json "
+          gh release view lts --repo "$REPO" --json assets -q '.assets[].name' \
+            | while IFS= read -r name; do
+                case "$expected" in
+                  *" $name "*) ;;
+                  *)
+                    echo "Removing unexpected asset from the lts channel: $name"
+                    gh release delete-asset lts "$name" --repo "$REPO" --yes
+                    ;;
+                esac
+              done
+
+          # Publish (or refresh) last, and re-assert all three flags every run:
+          # /releases/latest is the in-app updater feed and must never point at
+          # this channel, and a hand-edited draft must not slip out as a
+          # pre-release or as `lts`.
+          echo "Publishing the lts channel…"
+          gh release edit lts --repo "$REPO" --draft=false --prerelease=false --latest=false
 
       # Prove the published channel is what the run intended, without pulling
       # the ~350 MB of bundles back down: GitHub stores a SHA-256 digest for
@@ -256,6 +364,15 @@ jobs:
           done
           check_digest "lts.json" "$work/lts.json"
 
+          # Exactly the five bundles plus the index: nothing else may ride
+          # along on a channel users download from.
+          count="$(jq -r '.assets | length' <<<"$meta")"
+          if [[ "$count" != "6" ]]; then
+            echo "::error::the lts channel holds $count assets, expected exactly 6 (five bundles + lts.json):"
+            jq -r '.assets[].name' <<<"$meta"
+            exit 1
+          fi
+
           # The public download path itself: a one-byte ranged GET proves each
           # URL resolves without transferring the bundle again.
           for pair in $LTS_SPEC; do
@@ -268,10 +385,23 @@ jobs:
             fi
           done
 
-          curl -fsSL --max-time 60 -A "openpal-lts-promote" "$base/lts.json" -o "$work/remote-lts.json"
-          if ! cmp -s "$work/lts.json" "$work/remote-lts.json"; then
-            echo "::error::the published lts.json does not match what this run generated."
-            diff <(jq -S . "$work/lts.json") <(jq -S . "$work/remote-lts.json") || true
+          # Byte-for-byte, but tolerant of the few seconds a cached copy of a
+          # just-clobbered asset can lag behind: the digest check above already
+          # proves the stored bytes equal the local file, so a retry here turns
+          # a CDN race into a pause instead of a false red.
+          fetched=false
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --max-time 60 -A "openpal-lts-promote" "$base/lts.json" -o "$work/remote-lts.json" \
+              && cmp -s "$work/lts.json" "$work/remote-lts.json"; then
+              fetched=true
+              break
+            fi
+            echo "lts.json not consistent yet (attempt $attempt/5) — retrying…"
+            sleep 3
+          done
+          if [[ "$fetched" != "true" ]]; then
+            echo "::error::the published lts.json does not match what this run generated after 5 attempts."
+            diff <(jq -S . "$work/lts.json") <(jq -S . "$work/remote-lts.json" 2>/dev/null) || true
             exit 1
           fi
           jq -e --arg tag "$tag" --arg v "$version" '
@@ -305,7 +435,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## ✓ $tag promoted to the lts download channel
 
-          Version: \`$version\` — source tag \`$tag\` (assets are byte-for-byte copies; nothing was rebuilt or re-signed).
+          Version: \`$version\` — source tag \`$tag\` (assets are byte-for-byte copies, verified against the signed \`latest.json\`; nothing was rebuilt or re-signed).
 
           | target | url | sha256 |
           | --- | --- | --- |
