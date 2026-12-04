@@ -105,3 +105,5 @@ pub mod update_portable;
 pub mod writing_tools;
 
 pub use error::{Error, Result};
+
+// Scratch change for the #152 signed auto-bump acceptance test; removed with this branch.
