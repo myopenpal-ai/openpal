@@ -11,6 +11,12 @@
 # `portable.yml` then builds the slim canary subset and publishes a
 # **pre-release**.
 #
+# Both credentials are environment secrets on `release-push`, whose deployment
+# branch policy is `main` only (docs/SECURITY_POSTURE.md). Repository secrets
+# are readable by same-repo pull_request workflows; environment secrets are
+# not. This job runs on a push to main or a dispatch from main, so it deploys
+# the environment; a dispatch with `--ref <other-branch>` is refused.
+#
 # Skips:
 # - merges that only touch release-exempt paths (`docs/`, `*.md`, `.github/`,
 #   `scripts/` — the same set version-bump.yml treats as non-user-facing),
@@ -58,6 +64,7 @@ jobs:
   nightly:
     name: create b{N} nightly tag
     runs-on: ubuntu-latest
+    environment: release-push
     steps:
       # Cheapest possible skip: decide from the event payload before any
       # checkout. Only `push` carries head_commit; a workflow_dispatch always
@@ -106,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${GIT_SIGNING_KEY:-}" ]]; then
-            echo "::error::GIT_SIGNING_KEY secret is not set — register the dedicated release signing key (docs/RELEASING.md)"
+            echo "::error::GIT_SIGNING_KEY is not set on the release-push environment — register the dedicated release signing key there (docs/RELEASING.md)"
             exit 1
           fi
           mkdir -p ~/.ssh
@@ -138,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${RELEASE_PUSH_TOKEN:-}" ]]; then
-            echo "::error::RELEASE_PUSH_TOKEN secret is not set — create the fine-grained PAT and add it as a repository secret (docs/RELEASING.md)"
+            echo "::error::RELEASE_PUSH_TOKEN is not set on the release-push environment — add the fine-grained PAT there (docs/RELEASING.md)"
             exit 1
           fi
           n="$(git rev-list --count HEAD)"
