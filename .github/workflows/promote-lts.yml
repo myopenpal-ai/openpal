@@ -1,0 +1,317 @@
+# Publishes the fixed `lts` release channel the marketing site
+# (myopenpal.ai) links its download buttons to. The site never edits a tag on
+# every release — it points at
+# https://github.com/myopenpal-ai/openpal/releases/download/lts/<asset> for
+# the five Portable bundles — so this workflow is the one thing that moves
+# the channel forward.
+#
+# Manual only, by design: like `publish-update-feeds`, it has no schedule and
+# no push/pull_request/merge_group trigger, so a human decides when a stable
+# cut becomes the LTS download. It copies the already-built, signed artifacts
+# from a published `v*` release — nothing is rebuilt or re-signed — and
+# replaces them on `lts` with `--clobber`, exactly the engine feed's
+# `engine-latest` pattern.
+#
+# The channel is deliberately NOT the app's updater feed:
+# `/releases/latest/download/latest.json` stays the in-app stable updater
+# feed. The `lts` release is created with `--latest=false`, every run
+# re-asserts that, and the run fails if `/releases/latest` ever resolves to
+# `lts`. The `lts` tag itself is created once (`--target main`) and is never
+# moved — promotions replace assets only. It is not a `v*`/`b*` version tag,
+# so it is outside the signed, immovable release-tag ruleset; that "create
+# once, never move" invariant is enforced by this workflow and review.
+#
+# Guardrails:
+# - only a published, non-prerelease `vX.Y.Z` is accepted (drafts and `b*`
+#   nightlies are invisible to `/releases/latest` and must never reach LTS);
+# - all five stable Portable assets must exist on that release — a trimmed
+#   `STABLE_TARGETS` cut, or any partial build, fails before `lts` is touched;
+# - runs are serialized by a concurrency group, so two promotions can never
+#   interleave their asset uploads and leave a mixed channel;
+# - the run verifies every public URL, compares GitHub's stored SHA-256
+#   digest for each asset with the bytes it copied, and proves `lts.json`
+#   byte-for-byte. Re-running is the repair path for a promotion that died
+#   midway; dispatching an older `v*` tag is the rollback.
+name: promote-lts
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published stable release to promote to lts, e.g. v0.6.0"
+        type: string
+        required: true
+
+# Serialize rather than cancel: a promotion replaces the five assets one at a
+# time, so an interrupted run must be completed by a re-run, never silently
+# superseded mid-upload.
+concurrency:
+  group: promote-lts
+  cancel-in-progress: false
+
+# Least privilege: read-only by default; the promote job re-opens
+# `contents: write` where it publishes (docs/SECURITY_POSTURE.md).
+permissions:
+  contents: read
+
+env:
+  # Authenticates `gh` / `curl` instead of the anonymous rate limit shared
+  # runner IPs exhaust (HTTP 403).
+  GH_TOKEN: ${{ github.token }}
+  REPO: myopenpal-ai/openpal
+
+jobs:
+  promote:
+    name: promote ${{ inputs.tag }} to lts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    env:
+      # The five stable Portable assets, in `lts.json` key order. One source of
+      # truth for validation, upload and verification. `<target>:<filename>`;
+      # the file names are the ones portable.yml's stable matrix produces
+      # (docs/SECURITY_POSTURE.md has the target inventory).
+      LTS_SPEC: "macos-arm64:OpenPal-portable-macos-arm64.zip macos-x64:OpenPal-portable-macos-x64.zip ubuntu-vulkan-arm64:OpenPal-portable-ubuntu-vulkan-arm64.AppImage ubuntu-vulkan-x64:OpenPal-portable-ubuntu-vulkan-x64.AppImage win-vulkan-x64:OpenPal-portable-win-vulkan-x64.zip"
+    steps:
+      # Release-channel publication is a deliberate operator action from the
+      # default branch; a dispatch on a feature branch must not be able to
+      # rewrite what every website visitor downloads.
+      - name: Refuse to publish from anything but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::promote-lts replaces the public lts download channel — refusing to run from ${{ github.ref }}. Dispatch on main."
+          exit 1
+
+      # Validate everything before touching `lts`: the source tag, its state,
+      # and the full five-asset inventory. A run that fails here has published
+      # nothing.
+      - name: Validate the source release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG//[[:space:]]/}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag must be a plain published stable release like v0.6.0, got \"$TAG\". Nightlies (b*) and pre-release versions are never an LTS."
+            exit 1
+          fi
+
+          if ! meta="$(gh release view "$tag" --repo "$REPO" --json isDraft,isPrerelease,assets 2>&1)"; then
+            echo "::error::release $tag does not exist (or this token cannot see it): $meta"
+            echo "::error::Run the Make Release + portable pipeline and promote the draft first (docs/RELEASING.md)."
+            exit 1
+          fi
+
+          if [[ "$(jq -r '.isDraft' <<<"$meta")" != "false" ]]; then
+            echo "::error::$tag is a draft — only a published release can become LTS. Promote the draft first."
+            exit 1
+          fi
+          if [[ "$(jq -r '.isPrerelease' <<<"$meta")" != "false" ]]; then
+            echo "::error::refusing to promote $tag: it is a pre-release. /releases/latest never resolves to one, and neither should the website's LTS download."
+            exit 1
+          fi
+
+          missing=0
+          for pair in $LTS_SPEC; do
+            file="${pair#*:}"
+            if ! jq -e --arg n "$file" '.assets | any(.name == $n)' <<<"$meta" >/dev/null; then
+              echo "::error::$tag is missing $file — a release without all five stable Portable assets cannot become LTS (a trimmed STABLE_TARGETS run is not promotable)."
+              missing=1
+            fi
+          done
+          if [[ "$missing" != "0" ]]; then
+            exit 1
+          fi
+          echo "✓ $tag is a published stable release with all five Portable assets."
+
+      # Copy, publish, and index. `lts.json` is uploaded last so the index only
+      # ever describes assets that are already in place.
+      - name: Promote assets and publish lts.json
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG//[[:space:]]/}"
+          work="$RUNNER_TEMP/lts-promote"
+          rm -rf "$work"
+          mkdir -p "$work/src"
+
+          echo "Downloading the five assets from $tag…"
+          gh release download "$tag" --repo "$REPO" -p 'OpenPal-portable-*' -D "$work/src"
+          for pair in $LTS_SPEC; do
+            file="${pair#*:}"
+            if [[ ! -f "$work/src/$file" ]]; then
+              echo "::error::missing $file after downloading $tag."
+              exit 1
+            fi
+          done
+
+          if gh release view lts --repo "$REPO" >/dev/null 2>&1; then
+            # Idempotent rerun: the release (and its tag) stays exactly where
+            # it is — only its assets are replaced below.
+            echo "lts release already exists — replacing assets only; its tag is never moved."
+            if [[ "$(gh release view lts --repo "$REPO" --json isDraft -q .isDraft)" == "true" ]]; then
+              echo "Un-drafting the existing lts release…"
+              gh release edit lts --repo "$REPO" --draft=false
+            fi
+          else
+            echo "Creating the lts release (target main, never latest)…"
+            gh release create lts --repo "$REPO" --target main \
+              --title "OpenPal LTS" \
+              --notes "Stable LTS channel. Assets are replaced when a new LTS is promoted." \
+              --latest=false
+          fi
+          # Re-asserted on every run: /releases/latest is the in-app updater
+          # feed and must never point at this channel.
+          gh release edit lts --repo "$REPO" --latest=false
+
+          echo "Uploading the five Portable assets with --clobber…"
+          # The files are the already-signed bytes from the source release;
+          # nothing here re-signs or rebuilds them. Upload the explicit five
+          # (not the whole directory) so an unexpected artifact can never leak
+          # into the channel.
+          files=()
+          for pair in $LTS_SPEC; do
+            files+=("$work/src/${pair#*:}")
+          done
+          gh release upload lts --repo "$REPO" --clobber "${files[@]}"
+
+          version="${tag#v}"
+          promoted_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          base="https://github.com/${REPO}/releases/download/lts"
+
+          assets='{}'
+          for pair in $LTS_SPEC; do
+            target="${pair%%:*}"
+            file="${pair#*:}"
+            sha="$(sha256sum "$work/src/$file" | awk '{print $1}')"
+            assets="$(jq -c --arg t "$target" --arg u "$base/$file" --arg s "$sha" \
+              '.[$t] = {url: $u, sha256: $s}' <<<"$assets")"
+          done
+
+          jq -n \
+            --arg version "$version" \
+            --arg source "$tag" \
+            --arg at "$promoted_at" \
+            --argjson assets "$assets" \
+            '{channel: "lts", version: $version, source: $source, promotedAt: $at, assets: $assets}' \
+            > "$work/lts.json"
+          jq empty "$work/lts.json"
+
+          echo "Uploading lts.json…"
+          gh release upload lts --repo "$REPO" --clobber "$work/lts.json"
+
+      # Prove the published channel is what the run intended, without pulling
+      # the ~350 MB of bundles back down: GitHub stores a SHA-256 digest for
+      # every release asset, so the stored bytes can be checked against the
+      # source bytes through the metadata API.
+      - name: Verify the published channel
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag="${TAG//[[:space:]]/}"
+          version="${tag#v}"
+          work="$RUNNER_TEMP/lts-promote"
+          base="https://github.com/${REPO}/releases/download/lts"
+
+          meta="$(gh api "repos/${REPO}/releases/tags/lts")"
+          if [[ "$(jq -r '.tag_name' <<<"$meta")" != "lts" ]]; then
+            echo "::error::the lts release tag changed: $(jq -r '.tag_name' <<<"$meta")"
+            exit 1
+          fi
+          if [[ "$(jq -r '.draft' <<<"$meta")" != "false" || "$(jq -r '.prerelease' <<<"$meta")" != "false" ]]; then
+            echo "::error::the lts release must be public and non-prerelease, got draft=$(jq -r '.draft' <<<"$meta") prerelease=$(jq -r '.prerelease' <<<"$meta")."
+            exit 1
+          fi
+
+          # Fail closed if GitHub reports no digest: silently skipping the
+          # integrity check is exactly the regression this catches.
+          check_digest() { # $1 = asset name, $2 = local file
+            local name="$1" file="$2" want got state
+            want="$(sha256sum "$file" | awk '{print $1}')"
+            state="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .state // empty' <<<"$meta")"
+            got="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // empty' <<<"$meta")"
+            if [[ "$state" != "uploaded" ]]; then
+              echo "::error::lts asset $name is not in state 'uploaded' (got '${state:-missing}')."
+              return 1
+            fi
+            if [[ -z "$got" ]]; then
+              echo "::error::GitHub reports no SHA-256 digest for lts asset $name — refusing to certify an unverified upload."
+              return 1
+            fi
+            if [[ "$got" != "sha256:$want" ]]; then
+              echo "::error::lts asset $name digest mismatch: GitHub stores $got, the source bytes are sha256:$want."
+              return 1
+            fi
+            echo "✓ $name matches the source bytes (sha256:$want)"
+          }
+
+          for pair in $LTS_SPEC; do
+            check_digest "${pair#*:}" "$work/src/${pair#*:}"
+          done
+          check_digest "lts.json" "$work/lts.json"
+
+          # The public download path itself: a one-byte ranged GET proves each
+          # URL resolves without transferring the bundle again.
+          for pair in $LTS_SPEC; do
+            url="$base/${pair#*:}"
+            if curl -fsSL -r 0-0 -o /dev/null --max-time 60 -A "openpal-lts-promote" "$url"; then
+              echo "✓ $url"
+            else
+              echo "::error::lts asset does not resolve: $url"
+              exit 1
+            fi
+          done
+
+          curl -fsSL --max-time 60 -A "openpal-lts-promote" "$base/lts.json" -o "$work/remote-lts.json"
+          if ! cmp -s "$work/lts.json" "$work/remote-lts.json"; then
+            echo "::error::the published lts.json does not match what this run generated."
+            diff <(jq -S . "$work/lts.json") <(jq -S . "$work/remote-lts.json") || true
+            exit 1
+          fi
+          jq -e --arg tag "$tag" --arg v "$version" '
+            .channel == "lts" and .source == $tag and .version == $v and
+            (.assets | length == 5)
+          ' "$work/remote-lts.json" >/dev/null
+          echo "✓ lts.json resolves and lists $tag ($version) with five checksummed assets."
+
+          # The one thing this channel must never disturb: the in-app updater
+          # feed. It may legitimately be a *different*, newer release — an LTS
+          # line can trail /releases/latest — but it can never be `lts`.
+          latest="$(gh api "repos/${REPO}/releases/latest" -q .tag_name 2>/dev/null || true)"
+          if [[ "$latest" == "lts" ]]; then
+            echo "::error::/releases/latest resolves to lts — the LTS download channel must never be the app's updater feed. Re-run: the next attempt re-asserts --latest=false."
+            exit 1
+          fi
+          if [[ -z "$latest" ]]; then
+            echo "::warning::/releases/latest does not resolve yet (no promoted stable release); verified only that it is not lts."
+          else
+            echo "✓ /releases/latest is still $latest, not lts."
+          fi
+
+      - name: Summary
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/lts-promote"
+          tag="${TAG//[[:space:]]/}"
+          version="${tag#v}"
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ✓ $tag promoted to the lts download channel
+
+          Version: \`$version\` — source tag \`$tag\` (assets are byte-for-byte copies; nothing was rebuilt or re-signed).
+
+          | target | url | sha256 |
+          | --- | --- | --- |
+          $(jq -r '.assets | to_entries[] | "| \(.key) | \(.value.url) | \(.value.sha256) |"' "$work/lts.json")
+
+          Channel index: https://github.com/${REPO}/releases/download/lts/lts.json
+
+          Rollback: dispatch this workflow with the previous \`v*\` release.
+          EOF

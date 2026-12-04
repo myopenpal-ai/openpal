@@ -4,9 +4,12 @@
 # feed (a 404 where /releases/latest/download/latest.json or the
 # engine-latest engine-manifest.json should resolve) is otherwise invisible
 # to every user and dev: nothing in the running app ever says a word.
-# This workflow asserts the two feed URLs the app is configured with
-# (crates/app/tauri.conf.json → the app feed; crates/core/src/engine_update.rs
-# → the engine feed) return 200, naming the dead feed when one doesn't.
+# This workflow asserts the three public channels this repo publishes return
+# 200, naming the dead one when it doesn't: the app feed
+# (crates/app/tauri.conf.json → /releases/latest/download/latest.json), the
+# engine feed (crates/core/src/engine_update.rs → engine-latest), and the
+# fixed `lts` download channel myopenpal.ai's buttons point at
+# (releases/download/lts/lts.json).
 #
 # Deliberately NOT a PR gate — no pull_request / merge_group triggers, so it
 # can never block the merge queue; it runs nightly and on demand only.
@@ -14,9 +17,10 @@
 # It will FAIL until the feeds are actually published, and that red is the
 # point, not a bug: the app feed resolves only once a stable `v*` cut is
 # promoted (drafts and `b*` nightly pre-releases are invisible to
-# /releases/latest), and the engine feed only once the `engine-latest`
-# release exists. Fix the feed (docs/RELEASING.md) — do not silence the
-# check.
+# /releases/latest), the engine feed only once the `engine-latest` release
+# exists, and the LTS feed only once a stable release is promoted with the
+# `promote-lts` workflow. Fix the feed (docs/RELEASING.md) — do not silence
+# the check.
 name: feed-health
 
 on:
@@ -66,12 +70,27 @@ jobs:
             exit 1
           fi
 
+      - name: LTS download feed (lts.json)
+        if: always()
+        env:
+          URL: https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json
+        run: |
+          set -euo pipefail
+          if curl -fsSL --max-time 30 -A "openpal-feed-health" "$URL" -o /dev/null; then
+            echo "OK: $URL"
+          else
+            echo "::error::LTS download feed is DOWN: $URL"
+            echo "::error::The fixed lts release does not exist (or was deleted) — dispatch the promote-lts workflow with a published stable v* tag to (re)create it (docs/RELEASING.md). myopenpal.ai's download buttons 404 without it."
+            exit 1
+          fi
+
       - name: Summary
         if: success()
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Update feeds: both healthy
+          ## Public feeds: all healthy
 
           - app feed: https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
           - engine feed: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
+          - LTS download feed: https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json
           EOF
