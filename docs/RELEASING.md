@@ -18,6 +18,10 @@ The version rule and PR-driven bumping are unchanged (below); what changed is
 who creates the tags: `b*` tags are pushed by CI automatically, `v*` tags are
 pushed by the Make Release workflow instead of by hand from a laptop.
 
+Two fixed channels ride beside those tracks: the signed engine feed
+(`engine-latest`) and the website's LTS download tag (`lts`). Neither is a
+build track, and neither is the app's updater feed.
+
 ## The two tracks in one picture
 
 ```
@@ -577,6 +581,88 @@ relying on in-app engine updates:
 curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
 ```
 
+### LTS download channel (`lts`)
+
+myopenpal.ai's download buttons point at a **fixed** release tag instead of a
+per-version URL, so the site never has to be redeployed when a release ships:
+
+```
+https://github.com/myopenpal-ai/openpal/releases/download/lts/<asset>
+```
+
+The `lts` release is one non-draft GitHub Release holding byte-for-byte copies
+of a promoted stable cut's five `OpenPal-portable-*` assets plus `lts.json` —
+an index with the promoted `version`, the `source` tag, `promotedAt`, and each
+asset's URL and SHA-256. It is **not the app's updater feed**: the app still
+checks `/releases/latest/download/latest.json`, the `lts` release is created
+and kept with `--latest=false`, and nothing in the running app reads
+`lts.json`. It parallels the engine feed's `engine-latest` release.
+
+**When to promote.** Once a stable `vX.Y.Z` is published (the draft is
+promoted and the per-target smoke gate passed) and has had a stabilization
+window — a follow-up patch landing cleanly is the cheapest evidence.
+Promoting an **older** stable is allowed and expected: an LTS line may
+deliberately trail `/releases/latest`.
+
+**How.** Actions → **promote-lts** → Run workflow with `tag = vX.Y.Z`
+(dispatch-only; there is no schedule). It refuses anything but a plain
+published `vX.Y.Z` carrying all five Portable assets (completed, non-empty)
+plus `latest.json`, then:
+
+1. checks **provenance**, not just copy fidelity: each downloaded bundle is
+   re-hashed against the source release's signed `latest.json` — the record
+   the per-target smoke gate validated — so a truncated download or an asset
+   swapped after signing is refused before `lts` is touched;
+2. copies the five already-built, signed assets to `lts` with `--clobber`
+   (nothing is rebuilt or re-signed);
+3. generates `lts.json` from the copied bytes and uploads it **last**, so the
+   index only ever describes assets that are already in place;
+4. deletes any asset outside the expected six, then publishes/refreshes the
+   release with `--draft=false --prerelease=false --latest=false`; a channel
+   that has to be created is made as a **draft** first, so it only becomes
+   public once complete;
+5. verifies every public URL, compares GitHub's stored SHA-256 digest for each
+   asset with the source bytes, and fails if `/releases/latest` resolves to
+   `lts`.
+
+It is idempotent: re-running repairs a promotion that died midway, and
+dispatching the previous `v*` tag rolls the channel back. Runs are serialized
+by a concurrency group, so two promotions can never interleave. The job targets
+the **`lts-release` environment**, whose *deployment branches and tags* policy
+is `main` only — a server-side gate that a modified copy of the workflow
+dispatched from a branch cannot bypass, unlike the workflow's own `github.ref`
+check. Provision it once (idempotent, admin token):
+
+```bash
+gh api -X PUT repos/myopenpal-ai/openpal/environments/lts-release --input - <<'JSON'
+{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+gh api -X POST repos/myopenpal-ai/openpal/environments/lts-release/deployment-branch-policies \
+  -f name=main -f type=branch
+```
+
+**Preconditions.** The promoted cut must be the **Lite** build: a
+model-bundled stable ships Linux `OpenPal-portable-*.tar.gz` instead of a bare
+`.AppImage` (`bundler/src/portable.rs`), so the five-asset check fails — by
+design, since the site's URLs name the Lite artifacts. GitHub **release
+immutability must stay disabled** for this repo: `--clobber` replaces a
+published release's assets, and immutability would reject every promotion.
+
+**Guardrails.** The `lts` tag is created once (`--target main`) and never
+moved; every promotion replaces assets only. `gh release upload --clobber`
+deletes an asset *before* re-uploading it, so a download attempted during a
+promotion can 404 for a few seconds, and a failed upload leaves that asset
+missing until the run is repeated — re-run the workflow and the channel
+converges; nothing is lost, because the `v*` sources are immovable. Unlike
+`v*`/`b*`, `lts` is not covered by the signed, immovable release-tag ruleset
+(it is a channel pointer, not a version tag), so "create once, never move" is
+enforced by the environment + workflow, not by GitHub. `feed-health.yml` alarms
+nightly if the index **or any of the five bundles** stops resolving:
+
+```bash
+curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json
+```
+
 ## After a release
 
 - **Hotfixes**: branch from the tag/release branch, PR back into that release
@@ -589,6 +675,10 @@ curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/engine-late
   `builtin_plugin_manifests_carry_the_workspace_version` fails CI.
 - **Nightlies** need no after-action: the next user-facing merge tops up the
   `b{N}` sequence by itself.
+- **LTS**: if this cut should replace the website's LTS download, run the
+  **promote-lts** workflow with its tag
+  ([LTS download channel](#lts-download-channel-lts)). The app's updater feed
+  is already live; nothing else changes.
 
 ## Gotchas
 

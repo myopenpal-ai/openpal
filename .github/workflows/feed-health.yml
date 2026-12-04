@@ -4,9 +4,14 @@
 # feed (a 404 where /releases/latest/download/latest.json or the
 # engine-latest engine-manifest.json should resolve) is otherwise invisible
 # to every user and dev: nothing in the running app ever says a word.
-# This workflow asserts the two feed URLs the app is configured with
-# (crates/app/tauri.conf.json → the app feed; crates/core/src/engine_update.rs
-# → the engine feed) return 200, naming the dead feed when one doesn't.
+# This workflow asserts the three public channels this repo publishes return
+# 200, naming the dead one when it doesn't: the app feed
+# (crates/app/tauri.conf.json → /releases/latest/download/latest.json), the
+# engine feed (crates/core/src/engine_update.rs → engine-latest), and the
+# fixed `lts` download channel myopenpal.ai's buttons point at
+# (releases/download/lts/lts.json) — including the five bundle URLs that
+# channel serves, because a deleted asset 404s one platform's download button
+# while the index itself still resolves.
 #
 # Deliberately NOT a PR gate — no pull_request / merge_group triggers, so it
 # can never block the merge queue; it runs nightly and on demand only.
@@ -14,9 +19,10 @@
 # It will FAIL until the feeds are actually published, and that red is the
 # point, not a bug: the app feed resolves only once a stable `v*` cut is
 # promoted (drafts and `b*` nightly pre-releases are invisible to
-# /releases/latest), and the engine feed only once the `engine-latest`
-# release exists. Fix the feed (docs/RELEASING.md) — do not silence the
-# check.
+# /releases/latest), the engine feed only once the `engine-latest` release
+# exists, and the LTS feed only once a stable release is promoted with the
+# `promote-lts` workflow. Fix the feed (docs/RELEASING.md) — do not silence
+# the check.
 name: feed-health
 
 on:
@@ -66,12 +72,46 @@ jobs:
             exit 1
           fi
 
+      - name: LTS download feed (lts.json + all five bundles)
+        if: always()
+        env:
+          BASE: https://github.com/myopenpal-ai/openpal/releases/download/lts
+        run: |
+          set -euo pipefail
+          if ! curl -fsSL --max-time 30 -A "openpal-feed-health" "$BASE/lts.json" -o /dev/null; then
+            echo "::error::LTS download feed is DOWN: $BASE/lts.json"
+            echo "::error::The fixed lts release does not exist (or was deleted) — dispatch the promote-lts workflow with a published stable v* tag to (re)create it (docs/RELEASING.md). myopenpal.ai's download buttons 404 without it."
+            exit 1
+          fi
+          echo "OK: $BASE/lts.json"
+
+          # The index can resolve while one bundle is gone (a failed promotion,
+          # a hand-deleted asset): that silently 404s a single platform's
+          # download button. Probe each with a one-byte ranged GET.
+          failed=0
+          for asset in \
+            OpenPal-portable-macos-arm64.zip \
+            OpenPal-portable-macos-x64.zip \
+            OpenPal-portable-ubuntu-vulkan-arm64.AppImage \
+            OpenPal-portable-ubuntu-vulkan-x64.AppImage \
+            OpenPal-portable-win-vulkan-x64.zip; do
+            if curl -fsSL -r 0-0 -o /dev/null --max-time 30 -A "openpal-feed-health" "$BASE/$asset"; then
+              echo "OK: $BASE/$asset"
+            else
+              echo "::error::LTS download asset is DOWN: $BASE/$asset"
+              echo "::error::lts.json resolves but this bundle does not — re-run promote-lts with the current LTS tag to restore the channel (docs/RELEASING.md)."
+              failed=1
+            fi
+          done
+          exit "$failed"
+
       - name: Summary
         if: success()
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Update feeds: both healthy
+          ## Public feeds: all healthy
 
           - app feed: https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
           - engine feed: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
+          - LTS channel: https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json + five bundles
           EOF

@@ -159,6 +159,10 @@ jobs:
           ## ✓ $TAG promoted
 
           \`$TAG\` is now the live \`/releases/latest\` app feed; both update feeds verified above.
+
+          To make this cut the website's LTS download too, dispatch **promote-lts**
+          with \`tag = $TAG\` (docs/RELEASING.md → LTS download channel). It replaces the
+          \`lts\` channel's assets without rebuilding anything and never moves the tag.
           EOF
 
   # The engine-feed bootstrap/refresh from docs/RELEASING.md, on demand.
