@@ -1,0 +1,446 @@
+# Privileged auto-bump writer (docs/RELEASING.md, issue #162).
+#
+# The read-only `version-bump` gate runs on `pull_request` from the PR's own
+# copy of the workflow. When it fails because the workspace version was never
+# bumped, this workflow repairs it. GitHub runs `workflow_run` workflows from
+# the default branch's definition, so a PR cannot edit this file, and this job
+# never executes PR code: it checks out the PR head to read its files, then runs
+# only the base branch's scripts.
+#
+# The write credential is `RELEASE_PUSH_TOKEN`, stored on the `release-push`
+# environment. That environment's deployment branch policy is `main` only, so
+# `refs/pull/N/merge` (pull_request) and `refs/heads/gh-readonly-queue/...`
+# (merge_group) cannot deploy it and cannot read the secret. Repository secrets
+# do not have that property: any same-repo pull_request workflow can read them.
+#
+# The commit is created with `createCommitOnBranch`, so GitHub signs it and
+# main's required_signatures rule passes with no signing key on the runner.
+# `expectedHeadOid` is the PR head tip, making the write a compare-and-swap; a
+# PR head that is the default branch is refused. The push re-triggers the PR's
+# checks; this workflow then waits for the gate to appear on the new head and
+# fails red if it never does (issue #131). The re-run is the green check.
+name: version-bump-autofix
+
+on:
+  workflow_run:
+    workflows: ["version-bump"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  # Waiting for the re-triggered gate on the new head reads check runs.
+  checks: read
+
+concurrency:
+  # One writer per PR. A newer gate failure cancels a stale writer; the head
+  # check below also makes a stale run a no-op.
+  group: version-bump-autofix-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  autofix:
+    name: auto-bump (privileged write)
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.path == '.github/workflows/version-bump.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: release-push
+    steps:
+      # The repository is public, so this read needs no credential. The commit
+      # is only ever read here: no PR script is executed in this job.
+      - name: Checkout the PR head (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve PR context
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
+            echo "::error::checkout is at $(git rev-parse HEAD), not the triggering PR head ${HEAD_SHA}"
+            exit 1
+          fi
+
+          pr_number=$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")
+          if [[ -z "$pr_number" ]]; then
+            # workflow_run.pull_requests is empty for fork PRs; this repo's
+            # PRs are in the same repository, so the API still resolves them.
+            pr_number=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" --jq '.[0].number // empty')
+          fi
+          if [[ -z "$pr_number" ]]; then
+            echo "::notice::no pull request is associated with ${HEAD_SHA} — nothing to auto-bump"
+            exit 0
+          fi
+
+          pr_json=$(gh pr view "$pr_number" \
+            --json number,title,labels,state,baseRefName,headRefName,headRefOid,headRepository,url)
+          pr_state=$(jq -r '.state' <<<"$pr_json")
+          if [[ "$pr_state" != "OPEN" ]]; then
+            echo "::notice::PR #${pr_number} is ${pr_state} — nothing to auto-bump"
+            exit 0
+          fi
+
+          head_repo=$(jq -r '.headRepository.nameWithOwner // empty' <<<"$pr_json")
+          if [[ "$head_repo" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::notice::fork PR — CI cannot push to the head branch; the red gate names the bump command"
+            exit 0
+          fi
+
+          head_sha_now=$(jq -r '.headRefOid' <<<"$pr_json")
+          if [[ "$head_sha_now" != "$HEAD_SHA" ]]; then
+            echo "::notice::the PR head moved to ${head_sha_now} since the gate ran on ${HEAD_SHA}; the newer run owns the auto-bump"
+            exit 0
+          fi
+
+          head_ref=$(jq -r '.headRefName' <<<"$pr_json")
+          base_ref=$(jq -r '.baseRefName' <<<"$pr_json")
+          pr_title=$(jq -r '.title' <<<"$pr_json")
+          pr_labels=$(jq -r '[.labels[].name] | join(" ")' <<<"$pr_json")
+
+          # Never write to the default branch. The PAT can write any
+          # unprotected branch, and a PR can be opened with the default branch
+          # as its head (against any other base), so this guard keeps a bump
+          # from landing on main outside the merge queue. Issue #164 tracks
+          # extending this to every protected branch.
+          default_branch=$(jq -r '.repository.default_branch' "$GITHUB_EVENT_PATH")
+          if [[ -z "$default_branch" || "$head_ref" == "$default_branch" ]]; then
+            echo "::error::refusing to auto-bump: the PR head is the default branch (${default_branch:-could not be resolved}) — a bump must land on a normal branch and go through the merge queue"
+            exit 1
+          fi
+
+          git fetch origin "+refs/heads/${base_ref}:refs/remotes/origin/${base_ref}" --force
+          base_sha=$(git merge-base "origin/${base_ref}" "$HEAD_SHA")
+
+          {
+            echo "pr_number=${pr_number}"
+            echo "pr_title<<PR_TITLE_EOF"
+            printf '%s\n' "$pr_title"
+            echo "PR_TITLE_EOF"
+            echo "pr_labels<<PR_LABELS_EOF"
+            printf '%s\n' "$pr_labels"
+            echo "PR_LABELS_EOF"
+            echo "head_ref=${head_ref}"
+            echo "base_ref=${base_ref}"
+            echo "base_sha=${base_sha}"
+            echo "proceed=true"
+          } >> "$GITHUB_OUTPUT"
+
+      # Run only the base branch's copies. `bump-version.mjs` derives ROOT from
+      # its own path, so the base copy must sit under the PR worktree's
+      # scripts/ to rewrite that tree; it is removed before staging. The
+      # checker runs from the repository root and can live in RUNNER_TEMP.
+      - name: Load the base branch's scripts
+        if: steps.context.outputs.proceed == 'true'
+        env:
+          BASE_REF: ${{ steps.context.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          # The PR's tree is data, but it decides where these writes land. A
+          # PR cannot make this workflow execute its code, yet a symlinked
+          # scripts/ could redirect the redirect below, so require a real
+          # directory and clear any planted file at the temp name first.
+          if [[ ! -d scripts || -L scripts ]]; then
+            echo "::error::scripts/ is not a regular directory in the PR checkout — refusing to write the base bump script"
+            exit 1
+          fi
+          rm -f scripts/.openpal-ci-bump-version.mjs
+          mkdir -p "$RUNNER_TEMP/ci"
+          git show "origin/${BASE_REF}:scripts/check-version-bump.mjs" > "$RUNNER_TEMP/ci/check-version-bump.mjs"
+          git show "origin/${BASE_REF}:scripts/bump-version.mjs" > scripts/.openpal-ci-bump-version.mjs
+          chmod +x "$RUNNER_TEMP/ci/check-version-bump.mjs" scripts/.openpal-ci-bump-version.mjs
+
+      - name: Decide whether this PR needs an auto-bump
+        id: decide
+        if: steps.context.outputs.proceed == 'true'
+        env:
+          BASE_SHA: ${{ steps.context.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_TITLE: ${{ steps.context.outputs.pr_title }}
+          PR_LABELS: ${{ steps.context.outputs.pr_labels }}
+        run: |
+          set +e
+          node "$RUNNER_TEMP/ci/check-version-bump.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --title "$PR_TITLE" --labels "$PR_LABELS" > /tmp/version-bump-autofix.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/version-bump-autofix.log
+
+          case "$code" in
+            0)
+              echo "::notice::the base-branch gate passes on this head — the red run was not the auto-fixable missing-bump case"
+              exit 0
+              ;;
+            3)
+              bucket=$(sed -n 's/^AUTO_BUMP_BUCKET=//p' /tmp/version-bump-autofix.log | tail -n 1)
+              note=$(sed -n 's/^AUTO_BUMP_NOTE=//p' /tmp/version-bump-autofix.log | tail -n 1)
+              if [[ -z "$bucket" || -z "$note" ]]; then
+                echo "::error::the base-branch gate exited 3 without an AUTO_BUMP payload — refusing to guess"
+                exit 1
+              fi
+              {
+                echo "bump_bucket=${bucket}"
+                echo "bump_note<<BUMP_NOTE_EOF"
+                printf '%s\n' "$note"
+                echo "BUMP_NOTE_EOF"
+              } >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::notice::the base-branch gate exited ${code} — not the auto-fixable missing-bump case; leaving the red gate and its guidance in place"
+              exit 0
+              ;;
+          esac
+
+      # A local commit only: it exists so the gate can be replayed against a
+      # real tree and so the next step can read the exact blob contents. The
+      # commit that lands on the branch is created by the GitHub API, which is
+      # what makes it GitHub-signed.
+      - name: Prepare the automated bump on the PR head
+        id: bump
+        if: steps.decide.outputs.bump_bucket != ''
+        env:
+          BASE_SHA: ${{ steps.context.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_TITLE: ${{ steps.context.outputs.pr_title }}
+          PR_LABELS: ${{ steps.context.outputs.pr_labels }}
+          BUMP_BUCKET: ${{ steps.decide.outputs.bump_bucket }}
+          BUMP_NOTE: ${{ steps.decide.outputs.bump_note }}
+        run: |
+          set -euo pipefail
+
+          # --force: the untracked base-script copy makes the tree dirty, and
+          # the checkout itself is clean.
+          node scripts/.openpal-ci-bump-version.mjs --bump "$BUMP_BUCKET" --notes "$BUMP_NOTE" --force
+          rm -f scripts/.openpal-ci-bump-version.mjs
+
+          new_version=$(node -p 'require("fs").readFileSync("Cargo.toml","utf8").match(/^\[workspace\.package\]\s*\nversion = "([^"]+)"/m)[1]')
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::the bump produced no changes — refusing to create an empty commit"
+            exit 1
+          fi
+          unexpected=$(git diff --cached --name-only | grep -Ev '^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|plugins/[^/]+/plugin\.json)$' || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::the bump touched paths outside bump-version.mjs's expected set:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
+
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "chore(release): auto-bump workspace version to v${new_version}"
+          local_sha=$(git rev-parse HEAD)
+          if [[ "$(git rev-list --parents -n 1 "$local_sha" | wc -w)" -ne 2 ]] \
+            || [[ "$(git rev-parse "$local_sha^1")" != "$HEAD_SHA" ]]; then
+            echo "::error::the bump is not a single commit on the PR head tip ${HEAD_SHA} — nothing was written"
+            exit 1
+          fi
+
+          # Prove the gate passes on the committed head before anything is
+          # written anywhere.
+          node "$RUNNER_TEMP/ci/check-version-bump.mjs" --base "$BASE_SHA" --head "$local_sha" \
+            --title "$PR_TITLE" --labels "$PR_LABELS"
+
+          echo "local_sha=${local_sha}" >> "$GITHUB_OUTPUT"
+          echo "new_version=${new_version}" >> "$GITHUB_OUTPUT"
+
+      # The only step holding the PAT. It runs git/jq/gh only; the base
+      # scripts ran in the previous step, which holds no credential.
+      - name: Create the GitHub-signed bump commit on the PR head
+        id: publish
+        if: steps.decide.outputs.bump_bucket != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+          CHECK_TOKEN: ${{ github.token }}
+          LOCAL_SHA: ${{ steps.bump.outputs.local_sha }}
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REF: ${{ steps.context.outputs.head_ref }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
+          BUMP_BUCKET: ${{ steps.decide.outputs.bump_bucket }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::RELEASE_PUSH_TOKEN is not set on the release-push environment — auto-bump aborted; run the bump command by hand (docs/RELEASING.md)"
+            exit 1
+          fi
+
+          # Re-derive the change set from git objects, and re-apply the
+          # allowlist here rather than trusting the previous step: this is the
+          # only thing bounding what the PAT may write. Records go through a
+          # file, never a command-line argument — Cargo.lock alone exceeds the
+          # 128 KiB argument limit.
+          records=$(mktemp)
+          changed=0
+          while IFS=$'\t' read -r status path; do
+            if ! [[ "$path" =~ ^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|plugins/[^/]+/plugin\.json)$ ]]; then
+              echo "::error::refusing to write ${path} through the API — outside bump-version.mjs's file set"
+              exit 1
+            fi
+            case "$status" in
+              A|M)
+                printf '%s\t%s\t' "$status" "$path"
+                git show "${LOCAL_SHA}:${path}" | base64 | tr -d '\n'
+                printf '\n'
+                ;;
+              D)
+                printf '%s\t%s\t\n' "$status" "$path"
+                ;;
+              *)
+                echo "::error::unexpected change type '${status}' for ${path}"
+                exit 1
+                ;;
+            esac
+            changed=$((changed + 1))
+          done < <(git diff --name-status --no-renames "${LOCAL_SHA}^" "$LOCAL_SHA") > "$records"
+
+          if [[ "$changed" -eq 0 ]]; then
+            echo "::error::the local bump commit changes no files — refusing to create an empty commit"
+            exit 1
+          fi
+
+          read -r -d '' query <<'GQL' || true
+          mutation($repo: String!, $branch: String!, $oid: GitObjectID!, $headline: String!, $additions: [FileAddition!]!, $deletions: [FileDeletion!]!) {
+            createCommitOnBranch(input: {
+              branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+              expectedHeadOid: $oid,
+              message: { headline: $headline },
+              fileChanges: { additions: $additions, deletions: $deletions }
+            }) {
+              commit {
+                oid
+                tree { oid }
+                parents(first: 1) { totalCount nodes { oid } }
+                author { user { login } }
+              }
+            }
+          }
+          GQL
+
+          body=$(mktemp)
+          jq -n \
+            --arg query "$query" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$HEAD_REF" \
+            --arg oid "$HEAD_SHA" \
+            --arg headline "chore(release): auto-bump workspace version to v${NEW_VERSION}" \
+            --rawfile records "$records" \
+            '($records | split("\n") | map(select(length > 0) | split("\t"))) as $rows
+             | {query: $query,
+                variables: {
+                  repo: $repo, branch: $branch, oid: $oid, headline: $headline,
+                  additions: [$rows[] | select(.[0] != "D") | {path: .[1], contents: .[2]}],
+                  deletions: [$rows[] | select(.[0] == "D") | {path: .[1]}]
+                }}' \
+            > "$body"
+
+          if ! response=$(gh api graphql --input "$body"); then
+            # A moved head is a benign race: a newer gate run owns the fix.
+            current_head=$(GH_TOKEN="$CHECK_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha' 2>/dev/null || true)
+            if [[ -n "$current_head" && "$current_head" != "$HEAD_SHA" ]]; then
+              echo "::notice::the PR head moved to ${current_head}; nothing was written"
+              exit 0
+            fi
+            echo "::error::createCommitOnBranch failed — the PR head moved since this run started (expected ${HEAD_SHA}), RELEASE_PUSH_TOKEN lacks Contents: write, or it cannot use the GraphQL API; nothing was written"
+            exit 1
+          fi
+          if [[ -n "$(jq -r '.errors // empty' <<<"$response")" ]]; then
+            current_head=$(GH_TOKEN="$CHECK_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha' 2>/dev/null || true)
+            if [[ -n "$current_head" && "$current_head" != "$HEAD_SHA" ]]; then
+              echo "::notice::the PR head moved to ${current_head}; nothing was written"
+              exit 0
+            fi
+            echo "::error::createCommitOnBranch returned errors — nothing was written:"
+            jq -r '.errors[] | "\(.type): \(.message)"' <<<"$response"
+            exit 1
+          fi
+
+          new_sha=$(jq -r '.data.createCommitOnBranch.commit.oid' <<<"$response")
+          remote_tree=$(jq -r '.data.createCommitOnBranch.commit.tree.oid' <<<"$response")
+          parent_count=$(jq -r '.data.createCommitOnBranch.commit.parents.totalCount' <<<"$response")
+          parent_sha=$(jq -r '.data.createCommitOnBranch.commit.parents.nodes[0].oid' <<<"$response")
+          author_login=$(jq -r '.data.createCommitOnBranch.commit.author.user.login // empty' <<<"$response")
+
+          local_tree=$(git rev-parse "${LOCAL_SHA}^{tree}")
+          if [[ -z "$new_sha" || "$new_sha" == "null" ]]; then
+            echo "::error::createCommitOnBranch returned no commit — nothing was written"
+            exit 1
+          fi
+          if [[ "$remote_tree" != "$local_tree" ]]; then
+            echo "::error::${new_sha} has tree ${remote_tree}, but the local bump replay is ${local_tree} — the branch may need a manual fix"
+            exit 1
+          fi
+          if [[ "$parent_count" != "1" || "$parent_sha" != "$HEAD_SHA" ]]; then
+            echo "::error::${new_sha} has ${parent_count} parent(s) (${parent_sha}), not exactly the PR head tip ${HEAD_SHA}"
+            exit 1
+          fi
+          token_owner=$(gh api user --jq '.login' 2>/dev/null || true)
+          if [[ -n "$author_login" && -n "$token_owner" && "$author_login" != "$token_owner" ]]; then
+            echo "::error::${new_sha} is authored by ${author_login}, not the PAT owner ${token_owner} — refusing to trust the write"
+            exit 1
+          fi
+
+          echo "new_sha=${new_sha}" >> "$GITHUB_OUTPUT"
+          echo "::notice::CI created the bump commit ${new_sha} on ${HEAD_REF} through the GitHub API (GitHub-signed, tree ${remote_tree}) — https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}"
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## 🤖 CI bumped the workspace version on this PR
+
+          The PR changed user-facing code without a version bump, so the
+          default-branch \`version-bump-autofix\` workflow applied
+          \`node scripts/bump-version.mjs --bump $BUMP_BUCKET --notes "…"\` to the PR
+          head tip (one commit: Cargo.toml, Cargo.lock, the plugin manifests,
+          CHANGELOG.md) and created it through the GitHub API
+          (\`createCommitOnBranch\`). GitHub signs commits made that way, so it
+          satisfies main's \`required_signatures\` rule with no signing key on the
+          runner. The commit is authored by the \`RELEASE_PUSH_TOKEN\` owner and a
+          later gate run fails red if it is not verified. The PR's checks re-run
+          on the new head; this workflow fails red if they do not start (a
+          GITHUB_TOKEN push starts no workflow, silently). Review the bump like
+          any other commit — if the bucket is wrong, re-bump or fix the
+          \`release:\` label.
+          EOF
+
+      # The write is only useful if GitHub actually re-ran the PR's checks on
+      # the new commit. A GITHUB_TOKEN write moves the branch and starts
+      # nothing, and the run would otherwise finish green (issue #131). The
+      # re-run is observable as this workflow's gate check on the new head, so
+      # wait for it and fail red if it never appears.
+      - name: Verify the bump commit re-triggered the PR's checks
+        if: steps.decide.outputs.bump_bucket != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_SHA: ${{ steps.publish.outputs.new_sha }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NEW_SHA:-}" ]]; then
+            echo "::notice::no bump commit was created (the head moved); no re-trigger to verify"
+            exit 0
+          fi
+          echo "waiting for the PR's checks to start on ${NEW_SHA} — up to 120s"
+          for attempt in $(seq 1 24); do
+            count="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${NEW_SHA}/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name == "version-bump (release gate)")] | length')"
+            if [[ "$count" -gt 0 ]]; then
+              echo "checks re-triggered on ${NEW_SHA} (${count} version-bump check run(s))"
+              echo "::notice::the auto-bump commit re-triggered the PR's checks — https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}/checks"
+              exit 0
+            fi
+            echo "no check run yet (attempt ${attempt}/24)"
+            sleep 5
+          done
+          echo "::error::the auto-bump commit ${NEW_SHA} did not re-trigger the PR's checks within 120s — the write authenticated with a credential that suppresses workflows, so GitHub started no run for the new head."
+          echo "::error::Expected: a version-bump (release gate) check run on ${NEW_SHA} — https://github.com/${GITHUB_REPOSITORY}/pull/${PR_NUMBER}/checks"
+          echo "::error::The bump is already on the PR head; give the release-push RELEASE_PUSH_TOKEN the rights that trigger workflows (docs/RELEASING.md) and re-run this workflow."
+          exit 1

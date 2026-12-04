@@ -57,11 +57,17 @@ drift silently.
   `required_signatures`, so an unsigned commit blocks the merge queue. Configure
   SSH signing once — see
   [CONTRIBUTING.md](CONTRIBUTING.md#commit-signing-required). CI's auto-bump is
-  no exception: `version-bump.yml` creates the bump commit through the GitHub
-  API (`createCommitOnBranch`), so GitHub signs it itself. That workflow runs
-  on `pull_request` — the PR's own copy of the YAML, with the PR's scripts in
-  the checkout — so it must **not** import `GIT_SIGNING_KEY`; the release key
-  stays in the tag workflows.
+  no exception: the default-branch `version-bump-autofix.yml` creates the bump
+  commit through the GitHub API (`createCommitOnBranch`), so GitHub signs it
+  itself. The `version-bump.yml` gate runs on `pull_request` — the PR's own
+  copy of the YAML, with the PR's scripts in the checkout — and holds no
+  secret; the autofix runs from the default branch, only base-branch scripts,
+  and reads its PAT from the `release-push` environment. Both release
+  credentials (`RELEASE_PUSH_TOKEN` and `GIT_SIGNING_KEY`) are environment
+  secrets there, not repository secrets, because repository secrets are
+  readable by same-repo `pull_request` workflows. The environment's deployment
+  branch policy is `main` only, so a PR cannot deploy it. Neither version-bump
+  workflow imports `GIT_SIGNING_KEY`.
 - **A user-facing change bumps the version in the same PR.** Run
   `node scripts/bump-version.mjs --bump patch|minor|major --notes "…"`. Changes
   confined to `docs/`, `*.md`, `.github/` or `scripts/` are exempt, and

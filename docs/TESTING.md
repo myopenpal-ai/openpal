@@ -31,7 +31,8 @@ Rust core, a Python-sidecar plugin system, and no server to deploy.
 | `.github/workflows/engine-e2e.yml` | PR/push touching `crates/core/src/engine/**`, `download.rs`, `sse.rs`, `writing_tools.rs`, `prompt_enhancer.rs`, or any file under `crates/core/tests/` | yes, scoped | the real llama-server engine tests (stages the engine via the bundler, downloads the ~140MB SmolLM2 test model, runs a real chat round-trip for plain chat, Writing Tools Translate/Correct, and the Message improver) |
 | `.github/workflows/injection-e2e.yml` | PR/push touching `crates/core/src/injection/**`, `crates/core/tests/prompt_injection_corpus.rs`, `crates/core/tests/fixtures/prompt_injection/**` or `Cargo.lock` | scoped | the real prompt-injection classifier (downloads the pinned ~300MB model, cached by its sha256) over the documented benign/injection sample sets, one known payload per route, a buried payload's most suspicious window, and a review card's excerpt holding a payload at the end of a window longer than the card shows |
 | `.github/workflows/notify-platforms.yml` | PR/push touching `crates/app/src/notify/**`, `crates/app/src/lib.rs`, `crates/app/Cargo.toml` or `Cargo.lock` | yes, scoped | `cargo clippy -p openpal-app --all-targets -- -D warnings` and `cargo test -p openpal-app notify` on macOS and Windows runners, and `cargo clippy -p openpal-app` for `aarch64-linux-android` with the runner's NDK — the platform-gated notification backends `ci.yml`'s Linux job never compiles. Not the Kotlin half (no Gradle build), and nothing that shows a notification |
-| `.github/workflows/version-bump.yml` | every PR (`pull_request` **and** `merge_group`) | **yes** (required) | the PR-driven release gate (`scripts/check-version-bump.mjs`): passes when only release-exempt paths changed (`docs/`, `*.md`, `.github/`, `scripts/`), when the PR carries `[no release]` in its title or the `no-release` label, or when the workspace version increased since the merge-base — when `release:` labels are present the increase must match the declared patch/minor/major bucket, unlabeled PRs pass on any increase. A failure caused *only* by a missing bump is fixed by the workflow itself on in-repo PR branches: it applies `bump-version.mjs` (bucket = the declared `release:` label, else the title's conventional type) as one commit on the PR head tip (never on the `refs/pull/N/merge` commit) and creates it through the GitHub API (`createCommitOnBranch`) with `RELEASE_PUSH_TOKEN` — GitHub signs it, so no signing key is loaded on the runner (that workflow executes PR-authored YAML), the write is a compare-and-swap on the head tip, and a PR head that is the default branch is refused — then waits for its own re-triggered check to appear on the new head and fails **red** if no run started (a `GITHUB_TOKEN` push would move the branch and start nothing) — so the re-run passes and the push is never trusted silently. Every run also re-checks the PR's commits through the GitHub API and fails **red** if an auto-bump commit is not `verified: true`, has more than one parent, or the PR's `BASE_SHA..head` range contains a merge commit (the durable check, since the re-triggered run cancels the pushing one); fork PRs and `merge_group` runs keep the plain failure naming the bump command |
+| `.github/workflows/version-bump.yml` | every PR (`pull_request` **and** `merge_group`) | **yes** (required) | the read-only PR-driven release gate (`scripts/check-version-bump.mjs`): passes when only release-exempt paths changed (`docs/`, `*.md`, `.github/`, `scripts/`), when the PR carries `[no release]` in its title or the `no-release` label, or when the workspace version increased since the merge-base — when `release:` labels are present the increase must match the declared patch/minor/major bucket, unlabeled PRs pass on any increase. A missing bump exits 3 and the run stays **red** (the PR head must never be green before the bump lands); fork PRs and `merge_group` runs keep the plain failure naming the bump command. Every run also re-checks the PR's commits through the GitHub API and fails **red** if an auto-bump commit is not `verified: true`, has more than one parent, or the PR's `BASE_SHA..head` range contains a merge commit |
+| `.github/workflows/version-bump-autofix.yml` | `workflow_run` after a failed `version-bump` run | no (the required check stays `version-bump (release gate)`) | the privileged writer for the "forgot to bump" case on in-repo PRs. It runs from the default branch's definition (a PR cannot edit it), checks out the PR head only as data, and executes only the base branch's `check-version-bump.mjs` / `bump-version.mjs` with the PR's title/labels. It applies the bump (bucket = the declared `release:` label, else the title's conventional type) as one commit on the PR head tip, replays the gate, refuses a default-branch head, and creates the commit through the GitHub API (`createCommitOnBranch`) with `RELEASE_PUSH_TOKEN` from the `release-push` environment (main-only deployment branch policy) — GitHub signs it, so no signing key is loaded on the runner and no `pull_request` job can read the secret. `expectedHeadOid` makes the write a compare-and-swap; the returned tree must equal the local replay and the commit must have exactly one parent (the head tip). It then waits for the gate's re-triggered check on the new head and fails **red** if no run starts (a `GITHUB_TOKEN` write moves the branch and starts nothing). Because `workflow_run` only runs default-branch workflows, its end-to-end test is a post-merge scratch PR, not the PR that adds it |
 | `.github/workflows/labeler.yml` | PR created/edited (`pull_request_target`) | no (label housekeeping, not a check) | applies `release: patch\|minor\|major` from the PR title's Conventional-Commits type — breaking (`type!:` / `BREAKING CHANGE:`) → major, `feat:` → minor, `fix:` → patch, anything else sheds the `release:` label |
 | `.github/workflows/portable.yml` | manual dispatch (branch = one-off build, tag = rebuild that tag's release), `v*` stable tags (Make Release), `b*` nightly tags (rolling-nightly), a `push` to `main` touching a Rust-cache key input (dependency/toolchain files) and a twice-weekly `schedule` — both of which only warm the default-branch caches a tag restores (issue #134) | no (release pipeline, not a test gate) | cross-platform Portable builds; `v*` → signed **draft** release + per-target smoke gate + human promote, `b*` → canary **pre-release** (`--kind nightly`, `X.Y.Z+b{N}` manifest version, invisible to the auto-updater), `main` → the stable matrix with its artifacts discarded and no release. A tag-ref dispatch is the recovery path for a tag whose push missed its build |
 
@@ -616,8 +617,9 @@ GitHub Flow (no release branches at all) and full GitFlow (a permanent
     `rust-test (openpal-bundler)`, `rust-test (openpal-sync-protocol)`,
     `frontend (typecheck, unit, mocked e2e)`.
   - `version-bump.yml` (always run): `version-bump (release gate)` — the
-    PR-driven release check, which every PR pays a few seconds for
-    (docs/RELEASING.md).
+    read-only PR-driven release check, which every PR pays a few seconds for
+    (docs/RELEASING.md). The separate `version-bump-autofix.yml`
+    (`workflow_run`) writes the forgotten bump and is not a required check.
   - Path-filtered in effect (auto-satisfied when their paths don't change,
     so safe to mark required): `plugin-tests.yml` → `speech`; `engine-e2e.yml`
     → `engine-e2e`; `notify-platforms.yml` → `notify on macos (clippy, tests)`,
@@ -630,13 +632,19 @@ GitHub Flow (no release branches at all) and full GitFlow (a permanent
     job level here.
 - **`release/vX.Y`** branches are cut from `main` when stabilizing a release
   — only fixes land here after the cut, no new features. Same required
-  checks as `main`; also protected.
+  checks as `main`; also protected, and merged back into `main` before the
+  cut. Make Release is always **dispatched from `main`** (with `commit` +
+  `skip_checks=true` to cut an older main commit); a dispatch from another ref
+  is refused by `release-push`, and `portable.yml` refuses any tag whose commit
+  is not reachable from `main`.
 - **Tags** (`b{N}` nightlies, `vX.Y.Z` stables) are pushed by workflows — not
   by hand — **signed in the runner** (`git tag -s` with the dedicated
   `GIT_SIGNING_KEY`, because the `v*`/`b*` tag ruleset requires signed tags)
   and pushed over HTTPS with a **`RELEASE_PUSH_TOKEN` fine-grained PAT** (a
   tag push made by `GITHUB_TOKEN` cannot spawn further workflows), and trigger
-  `portable.yml`. The tag-pushing run goes green only once that downstream
+  `portable.yml`. Both credentials are environment secrets on `release-push`
+  (main-only), not repository secrets, so a `pull_request` workflow cannot
+  read them. The tag-pushing run goes green only once that downstream
   `portable` run has actually started; if none does, it fails **red** naming
   the run that should exist (issue #131). The ruleset makes every `v*`/`b*` tag
   signed, immovable and undeletable, so a failed cut ships as the next
@@ -645,7 +653,7 @@ GitHub Flow (no release branches at all) and full GitFlow (a permanent
   the auto-updater), `v*` builds the full matrix and a signed **draft**
   release. Nightlies are automatic on every user-facing merge to `main`
   (`rolling.yml`); a `v*` tag is created only by the manual Make Release
-  workflow (from `main`, or a release branch with `skip_checks`). A human
+  workflow (from `main`, with `skip_checks` for an older main commit). A human
   promotes the draft after checking it (and, once native e2e exists, after a
   green run against it). The whole runbook — the PR-driven bump rule (each
   user-facing PR bumps its own version), the `finalize` step at cut time,

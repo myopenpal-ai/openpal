@@ -13,6 +13,14 @@
 # `portable` run to appear and fails red naming the run that should exist
 # (issue #131). See `docs/RELEASING.md` for the token and the recovery path.
 #
+# Both credentials are environment secrets on `release-push`, whose deployment
+# branch policy is `main` only. Repository secrets are readable by same-repo
+# pull_request workflows; environment secrets are not. Dispatch this workflow
+# from `main` (pass `commit=<older main sha>` and `skip_checks=true` to cut an
+# older commit), or the environment refuses to deploy. Tags are only ever cut
+# from main-reachable commits: portable.yml's publish job refuses anything
+# else, so a release-branch fix must be merged back before the cut.
+#
 # Dry-run by default: it validates the chosen commit and prints exactly what
 # a real run would do, without creating anything. The full stable-cut runbook
 # (bump → finalize → Make Release → smoke → promote) is docs/RELEASING.md.
@@ -95,6 +103,7 @@ jobs:
   make-release:
     name: Make Release
     runs-on: ubuntu-latest
+    environment: release-push
     steps:
       # persist-credentials: false — the release PAT is the only credential
       # this job pushes with. actions/checkout v7 keeps its token in a separate
@@ -157,7 +166,19 @@ jobs:
             fi
             echo "commit belongs to main and is not stale vs HEAD — OK"
           else
-            echo "pre-checks skipped (skip_checks)"
+            # skip_checks deliberately disables the "current tip of main"
+            # test, but it must not let a typo'd or arbitrary SHA be tagged —
+            # and it must not tag a commit that portable.yml's publish job will
+            # refuse later (that would leave an immovable v* tag pointing at a
+            # commit outside main, with no release). A release-branch fix is
+            # therefore merged back into main first; `skip_checks` only relaxes
+            # staleness.
+            if ! git merge-base --is-ancestor "$SHA" "$MAIN_TIP"; then
+              echo "::error::commit ${SHA} is not reachable from main — refusing a skip_checks cut of an arbitrary or release-branch-only commit; merge it into main first (portable.yml's publish job refuses tags outside main)"
+              exit 1
+            fi
+            echo "pre-checks skipped (skip_checks); commit is reachable from main"
+            echo "**skip_checks** — commit \`${SHA}\` is reachable from \`main\` (staleness ignored)." >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # The version is read from the chosen commit itself, so an arbitrary
@@ -224,7 +245,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${GIT_SIGNING_KEY:-}" ]]; then
-            echo "::error::GIT_SIGNING_KEY secret is not set — register the dedicated release signing key (docs/RELEASING.md)"
+            echo "::error::GIT_SIGNING_KEY is not set on the release-push environment — register the dedicated release signing key there (docs/RELEASING.md)"
             exit 1
           fi
           mkdir -p ~/.ssh
@@ -257,7 +278,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${RELEASE_PUSH_TOKEN:-}" ]]; then
-            echo "::error::RELEASE_PUSH_TOKEN secret is not set — create the fine-grained PAT and add it as a repository secret (docs/RELEASING.md)"
+            echo "::error::RELEASE_PUSH_TOKEN is not set on the release-push environment — add the fine-grained PAT there (docs/RELEASING.md)"
             exit 1
           fi
           # Belt and braces for the bug in #131: a tag pushed with
