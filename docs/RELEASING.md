@@ -96,7 +96,7 @@ The gate distinguishes "no bump at all" from an author decision (a wrong bucket
 or conflicting `release:` labels get guidance, never a silent override). When a
 PR changes user-facing code, carries no `[no release]` opt-out, and the
 workspace version did **not** increase since the merge-base, `version-bump.yml`
-bumps it itself: one commit pushed to the PR head —
+bumps it itself: one signed commit pushed onto the PR **head tip** —
 `chore(release): auto-bump workspace version to vX.Y.Z` — performing the exact
 rewrite `node scripts/bump-version.mjs --bump <bucket> --notes "<PR title>"`
 would (same `Cargo.toml` / `Cargo.lock` / `plugins/*/plugin.json` /
@@ -110,6 +110,21 @@ anything else → patch); the `## [Unreleased]` line is the PR title with its
 Conventional-Commits `type(scope):` prefix stripped. The scheme is idempotent:
 once the bump commit is in the PR's history the check passes, and the
 merge-queue run needs no further action.
+
+The commit satisfies `main`'s `required_signatures` rule: it is signed in the
+runner with `GIT_SIGNING_KEY` and its **committer** is `GIT_SIGNING_EMAIL`, the
+verified email of the account that owns the key's public half. GitHub verifies
+a signed commit by its committer email, not by the signature alone — a bump
+committed as `github-actions[bot] <…@users.noreply.github.com>` reads
+`unverified` and blocks the merge (issue #152). The commit is built on
+`pull_request.head.sha`, never on the ephemeral `refs/pull/N/merge` commit that
+`GITHUB_SHA` points at, so no merge commit enters the branch. A later run on the
+bumped head asks the GitHub API (not `git verify-commit`) and fails **red** if
+any auto-bump commit on the PR is not `verified: true`, has more than one
+parent, or the `BASE_SHA..head` range contains a merge commit (a bump built on
+`refs/pull/N/merge` leaves that merge commit in the branch). That check cannot
+live only in the pushing run because the re-triggered run cancels it (both share
+the `version-bump-refs/pull/N/merge` concurrency group).
 
 This is a convenience, not a licence to ignore the table — review the bot's
 commit like any other, and the automation only fires for the "forgot to bump"
@@ -262,6 +277,16 @@ Everything below is the whole job; there are no unrecorded steps.
   Without it, tag pushes are rejected by the `v*`/`b*` ruleset's
   `required_signatures` — the workflows fail at the signing step with a
   message naming the missing secret.
+- The **`GIT_SIGNING_EMAIL` repository variable** — the **verified** email of
+  the account that owns `GIT_SIGNING_KEY`'s public half (Settings → Secrets and
+  variables → Actions → Variables; not a secret). `version-bump.yml` keeps the
+  bot as the auto-bump commit's author but sets the **committer** to this
+  address, because GitHub verifies a signed commit by its committer email. A
+  bump signed with the release key but committed as the bot reads `unverified`
+  and `main`'s `required_signatures` rule blocks it (issue #152). Without the
+  variable the auto-bump step fails before pushing, naming it. The tag
+  workflows do not read it — tags are accepted by the tag ruleset on their
+  signature alone.
 - The updater signing keypair's Actions secrets configured on the repo (they
   gate the release pipeline — see below):
   - `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — the
@@ -602,15 +627,19 @@ curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/engine-late
 - The `release: patch|minor|major` and `no-release` labels are created by
   `scripts/ensure-labels.sh` (owner-level, before the labeler and gate go
   live); the labeler keeps the `release:` one in sync with the title.
-- **`RELEASE_PUSH_TOKEN` and `GIT_SIGNING_KEY` are operator steps.** The three
-  pushing workflows fail with a message naming the missing secret — at the push
-  step for the token, at the signing step for the key — and, if a push somehow
-  does not start its downstream run, the verification step after it fails red
-  naming the run that should exist. This is intentional: the token is a
-  credential whose pushes trigger CI (which `GITHUB_TOKEN` never can — scope it
-  to this one repository and rotate before it lapses), and the key is what lets
-  CI-created tags satisfy the signed-tag ruleset (register its public half on
-  your GitHub account; rotate it on a schedule or if it ever leaks).
+- **`RELEASE_PUSH_TOKEN`, `GIT_SIGNING_KEY` and `GIT_SIGNING_EMAIL` are
+  operator steps.** The three pushing workflows fail with a message naming the
+  missing secret — at the push step for the token, at the signing step for the
+  key or the email variable — and, if a push somehow does not start its
+  downstream run, the verification step after it fails red naming the run that
+  should exist. This is intentional: the token is a credential whose pushes
+  trigger CI (which `GITHUB_TOKEN` never can — scope it to this one repository
+  and rotate before it lapses), and the key is what lets CI-created tags satisfy
+  the signed-tag ruleset (register its public half on your GitHub account;
+  rotate it on a schedule or if it ever leaks). The email variable is what makes
+  the auto-bump **commit** satisfy `main`'s `required_signatures` rule: GitHub
+  checks the committer email against the key owner's verified addresses, so set
+  it to that address (not the bot's) and update it if the key moves accounts.
 - The draft release is the intentional soft-launch gate from the auto-updater
   plan; nothing reaches users until the human promotion in step 5. The
   per-target smoke gate is the quality gate in front of it — a smoke failure

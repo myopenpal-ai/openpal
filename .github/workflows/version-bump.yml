@@ -15,16 +15,34 @@
 # (check-version-bump.mjs exits 3 — user-facing code changed, no opt-out, no
 # bump), CI fixes it itself on in-repo PR branches: it applies the exact
 # rewrite `node scripts/bump-version.mjs --bump <bucket> --notes "…"` makes — a
-# single commit on the PR head — and pushes it over HTTPS with the
-# RELEASE_PUSH_TOKEN PAT, because only a non-GITHUB_TOKEN push re-triggers the
-# PR's checks (the re-run then passes; the scheme is idempotent — one bump
-# commit, then green). The push is not trusted on its own: the run waits for
-# the re-triggered check to appear on the new head and fails red if it never
-# does (issue #131). The bucket is the declared `release:` label when one is
-# present, else the suggestion the check would print (the PR title's
-# conventional type); the CHANGELOG.md line is the PR title. Forks and the
-# merge-queue ref (gh-readonly-queue/…, which no one can push to) keep the old
-# behaviour: the run fails naming the bump command and no push is attempted.
+# single signed commit on the PR head tip (never on the ephemeral
+# refs/pull/N/merge commit that GITHUB_SHA points at) — and pushes it over
+# HTTPS with the RELEASE_PUSH_TOKEN PAT, because only a non-GITHUB_TOKEN push
+# re-triggers the PR's checks (the re-run then passes; the scheme is
+# idempotent — one bump commit, then green). The commit is signed in the runner
+# with GIT_SIGNING_KEY and committed as GIT_SIGNING_EMAIL, the verified email
+# of the account that owns the key's public half: GitHub verifies a signed
+# commit by its COMMITTER email, so a bot-committed bump would read
+# `unverified` and main's required_signatures rule would block the merge
+# (issue #152). The push is not trusted on its own: the run waits for the
+# re-triggered check to appear on the new head and fails red if it never does
+# (issue #131).
+#
+# A later run on the bumped head re-checks the result through the GitHub API:
+# every auto-bump commit on the PR must read `verified: true` and have exactly
+# one parent, and the PR's `BASE_SHA..head` range must contain no merge commit —
+# a bump built on refs/pull/N/merge leaves that merge commit in the branch. That
+# check cannot live only in the pushing run because `cancel-in-progress` lets the
+# re-triggered run cancel it (both runs share the refs/pull/N/merge concurrency
+# group). On the run before the push there is no auto-bump commit and the check
+# is a no-op; on the re-triggered run it is the proof the gate went green for the
+# right reason.
+#
+# The bucket is the declared `release:` label when one is present, else the
+# suggestion the check would print (the PR title's conventional type); the
+# CHANGELOG.md line is the PR title. Forks and the merge-queue ref
+# (gh-readonly-queue/…, which no one can push to) keep the old behaviour: the
+# run fails naming the bump command and no push is attempted.
 #
 # This is a REQUIRED check on main and deliberately has NO workflow-level
 # `paths` filter (a required check whose workflow is skipped stays "Expected"
@@ -151,6 +169,119 @@ jobs:
           fi
           exit "$code"
 
+      # The pushing run cannot prove its own result: the bump push starts a new
+      # pull_request run in the same `version-bump-${github.ref}` concurrency
+      # group, which cancels the run that pushed. So the durable check lives
+      # here, on every pull_request run: ask GitHub (not `git verify-commit`)
+      # whether each auto-bump commit on the PR is verified, and assert the
+      # branch is still linear — a bump built on refs/pull/N/merge leaves that
+      # merge commit in `BASE_SHA..head`, which `git log --merges` catches.
+      - name: Verify the auto-bump commit is signed and built on the PR head
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if ! commits=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits?per_page=100" \
+            --jq '.[] | [.sha, (.commit.message | split("\n")[0]), ((.commit.verification.verified // false) | tostring), (.commit.verification.reason // "unknown"), (.parents | length | tostring)] | @tsv'); then
+            echo "::error::could not read the PR's commits from the GitHub API to verify the auto-bump signature"
+            exit 1
+          fi
+
+          bad=0
+          bump_found=0
+          while IFS=$'\t' read -r sha subject verified reason parents; do
+            [[ "$subject" == "chore(release): auto-bump workspace version to v"* ]] || continue
+            bump_found=1
+            if [[ "$verified" != "true" ]]; then
+              echo "::error::auto-bump commit ${sha} is not verified by GitHub (verified=${verified}, reason=${reason})"
+              bad=1
+            fi
+            if [[ "$parents" != "1" ]]; then
+              echo "::error::auto-bump commit ${sha} has ${parents} parents — it is a merge commit"
+              bad=1
+            fi
+          done <<< "$commits"
+
+          # The ticket's parent requirement, checked on the branch itself: an
+          # auto-bump built on refs/pull/N/merge puts that merge commit into the
+          # PR's history, so `--merges` over the PR's range is no longer empty.
+          # Only enforced when an auto-bump exists, so an author who merged the
+          # base into their branch is not gated by this workflow.
+          if [[ "$bump_found" -eq 1 ]]; then
+            if ! merges=$(git log --merges --format=%H "${BASE_SHA}..${PR_HEAD_SHA}"); then
+              echo "::error::could not inspect ${BASE_SHA}..${PR_HEAD_SHA} for merge commits"
+              exit 1
+            fi
+            if [[ -n "$merges" ]]; then
+              echo "::error::the auto-bumped PR head contains merge commit(s) in ${BASE_SHA}..${PR_HEAD_SHA}:"
+              printf '%s\n' "$merges"
+              echo "::error::an auto-bump must be a single commit on the PR head tip; a merge commit here means it was built on refs/pull/${PR_NUMBER}/merge or the PR range contains an author merge — rebase the branch and re-run"
+              bad=1
+            fi
+          fi
+
+          if [[ "$bad" -ne 0 ]]; then
+            echo "::error::The auto-bump commit must be signed with GIT_SIGNING_KEY, committed as GIT_SIGNING_EMAIL (the verified email of the key owner), and built on the PR head tip."
+            echo "::error::Rewrite the PR branch so the bad commit is gone (git rebase or git commit --amend -S, then push --force-with-lease) and re-run the workflow. See docs/RELEASING.md."
+            exit 1
+          fi
+          echo "auto-bump commits on this PR (if any) are verified and built on the PR head"
+
+      # The bump must satisfy main's required_signatures rule. GitHub verifies a
+      # signed commit by its COMMITTER email, so importing GIT_SIGNING_KEY alone
+      # is not enough: the committer must be a verified email on the account
+      # that owns the key's public half (GIT_SIGNING_EMAIL). Mirrors the tag
+      # workflows' import block (rolling.yml / make-release.yml). A fork PR
+      # never reaches this step: its head is not writable, and the bump step
+      # below fails it with the bump command before any credential is touched.
+      - name: Import the release signing key
+        if: github.event_name == 'pull_request' && steps.check.outputs.bump_bucket != '' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GIT_SIGNING_KEY: ${{ secrets.GIT_SIGNING_KEY }}
+          GIT_SIGNING_EMAIL: ${{ vars.GIT_SIGNING_EMAIL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GIT_SIGNING_KEY:-}" ]]; then
+            echo "::error::GIT_SIGNING_KEY secret is not set — register the dedicated release signing key (docs/RELEASING.md)"
+            exit 1
+          fi
+          if [[ -z "${GIT_SIGNING_EMAIL:-}" ]]; then
+            echo "::error::GIT_SIGNING_EMAIL repository variable is not set — set it to the verified email of the account that owns GIT_SIGNING_KEY's public half; GitHub verifies a signed commit by its committer email (docs/RELEASING.md)"
+            exit 1
+          fi
+          mkdir -p "$HOME/.ssh"
+          umask 077
+          # Paste/secret-UI forms can smuggle in CRLF line endings and stray
+          # whitespace, which break OpenSSH's parser ("error in libcrypto" /
+          # "invalid format"). Normalize: CRLF→LF, trim both ends, ensure a
+          # trailing newline.
+          printf '%s' "$GIT_SIGNING_KEY" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' > "$HOME/.ssh/id_ed25519_releases"
+          printf '\n' >> "$HOME/.ssh/id_ed25519_releases"
+          if ! ssh-keygen -y -f "$HOME/.ssh/id_ed25519_releases" > "$HOME/.ssh/id_ed25519_releases.pub" 2>/dev/null; then
+            echo "::error::GIT_SIGNING_KEY is not a valid OpenSSH private key — re-set the secret from the exact key file content (no CRLF, no stray whitespace)."
+            echo "::error::Expected fingerprint: 256 SHA256:xsh0NLM23Uj6mY/txQ6hor9ZEGej62IQCACAEdeSdsU openpal-actions-release-tag-signing"
+            exit 1
+          fi
+          echo "release signing key: $(ssh-keygen -lf "$HOME/.ssh/id_ed25519_releases.pub" -E sha256 | cut -d' ' -f2)"
+          # git's SSH signing treats user.signingkey as the *public* key path
+          # (and finds the private key as its non-.pub sibling). user.email is
+          # the COMMITTER identity; the bump step overrides only the author.
+          git config user.name "github-actions[bot]"
+          git config user.email "$GIT_SIGNING_EMAIL"
+          git config gpg.format ssh
+          git config user.signingkey "$HOME/.ssh/id_ed25519_releases.pub"
+          # `git verify-commit` needs a principal→key mapping for SSH
+          # signatures; without this it fails closed with
+          # "gpg.ssh.allowedSignersFile needs to be configured", so this is the
+          # pre-push guard the ticket asks for, not an optional extra.
+          printf '%s %s\n' "$GIT_SIGNING_EMAIL" "$(cat "$HOME/.ssh/id_ed25519_releases.pub")" > "$HOME/.ssh/allowed_signers"
+          git config gpg.ssh.allowedSignersFile "$HOME/.ssh/allowed_signers"
+
       # Apply the automated bump. Runs only when the check said the failure is
       # auto-fixable (exit 3 on pull_request), and only for in-repo PR branches
       # — a fork's head lives on a repo CI has no access to. The pushed commit
@@ -182,20 +313,61 @@ jobs:
             exit 1
           fi
 
-          # The pull_request checkout sits on the ephemeral refs/pull/N/merge;
-          # the bump must be a commit on the PR head's actual tip, from a clean
-          # tree (bump-version.mjs refuses a dirty one by design).
-          git fetch origin "$GITHUB_SHA"
-          git switch --detach "$GITHUB_SHA"
+          # The pull_request checkout sits on the ephemeral refs/pull/N/merge
+          # (GITHUB_SHA is that merge commit, not the head tip). Resolve the head
+          # tip from the event payload so the bump's parent is the PR's last real
+          # commit. A fetch/switch failure or a moved head is a red run, never a
+          # commit built on the merge ref.
+          pr_head_sha=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH")
+          head_ref=$(jq -r '.pull_request.head.ref' "$GITHUB_EVENT_PATH")
+          if ! git fetch origin "$pr_head_sha"; then
+            echo "::error::could not fetch the PR head ${pr_head_sha} — the branch may have been force-pushed since this run started; re-run the workflow"
+            exit 1
+          fi
+          git switch --detach "$pr_head_sha"
+          if [[ "$(git rev-parse HEAD)" != "$pr_head_sha" ]]; then
+            echo "::error::could not check out the PR head tip ${pr_head_sha}"
+            exit 1
+          fi
 
           node scripts/bump-version.mjs --bump "$BUMP_BUCKET" --notes "$BUMP_NOTE"
 
-          head_ref="${{ github.event.pull_request.head.ref }}"
           new_version=$(node -p 'require("fs").readFileSync("Cargo.toml","utf8").match(/^\[workspace\.package\]\s*\nversion = "([^"]+)"/m)[1]')
           git add -A
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chore(release): auto-bump workspace version to v${new_version}"
+          if git diff --cached --quiet; then
+            echo "::error::the bump produced no changes — refusing to push an empty commit"
+            exit 1
+          fi
+          unexpected=$(git diff --cached --name-only | grep -Ev '^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|plugins/[^/]+/plugin\.json)$' || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::the bump touched paths outside bump-version.mjs's expected set:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
+          # Author stays the bot; the COMMITTER is the key owner's verified email
+          # (GIT_SIGNING_EMAIL, set in the import step's git config), because
+          # GitHub verifies the signature against the committer identity. -S
+          # signs with the imported GIT_SIGNING_KEY.
+          GIT_AUTHOR_NAME="github-actions[bot]" \
+          GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+            git commit -S -m "chore(release): auto-bump workspace version to v${new_version}"
+
+          # Fail before the push, not later as an unmergeable PR: the signature
+          # must verify against GIT_SIGNING_KEY, and the new commit must be a
+          # single commit whose parent is the head tip.
+          if ! git verify-commit HEAD; then
+            echo "::error::the bump commit is not a valid signature from GIT_SIGNING_KEY — check the secret, gpg.format and user.signingkey (docs/RELEASING.md); nothing was pushed"
+            exit 1
+          fi
+          parent=$(git rev-parse HEAD^1)
+          if [[ "$parent" != "$pr_head_sha" ]]; then
+            echo "::error::the bump commit's parent is ${parent}, not the PR head tip ${pr_head_sha} — refusing to push a commit built on refs/pull/N/merge"
+            exit 1
+          fi
+          if [[ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 2 ]]; then
+            echo "::error::the bump commit has more than one parent — refusing to push a merge commit onto the PR head"
+            exit 1
+          fi
 
           # Prove the gate actually passes on the committed head before pushing
           # anywhere — a regression in the bump path fails loudly here, locally,
@@ -216,7 +388,10 @@ jobs:
             exit 1
           fi
           git remote add bump-origin "https://x-access-token:${RELEASE_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push bump-origin "HEAD:refs/heads/${head_ref}"
+          if ! git push bump-origin "HEAD:refs/heads/${head_ref}"; then
+            echo "::error::the bump push to ${head_ref} was rejected — the PR head moved since this run started (nothing was pushed) or RELEASE_PUSH_TOKEN lacks Contents: write; re-run the workflow"
+            exit 1
+          fi
           echo "new_sha=${new_sha}" >> "$GITHUB_OUTPUT"
 
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
@@ -224,11 +399,15 @@ jobs:
 
           The PR changed user-facing code without a version bump, so CI committed
           \`node scripts/bump-version.mjs --bump $BUMP_BUCKET --notes "…"\` to the PR
-          head (one commit: Cargo.toml, Cargo.lock, the plugin manifests,
-          CHANGELOG.md) and pushed it. The PR's checks re-run on the new head;
-          this workflow fails red if they do not start (a GITHUB_TOKEN push
-          starts no workflow, silently). Review the bump like any other commit —
-          if the bucket is wrong, re-bump or fix the \`release:\` label.
+          head tip (one signed commit: Cargo.toml, Cargo.lock, the plugin
+          manifests, CHANGELOG.md) and pushed it. The commit is signed with
+          \`GIT_SIGNING_KEY\` and committed as \`GIT_SIGNING_EMAIL\` (the key owner's
+          verified email) so it satisfies main's \`required_signatures\` rule; a
+          later run checks the GitHub API and fails red if it is not verified.
+          The PR's checks re-run on the new head; this workflow fails red if they
+          do not start (a GITHUB_TOKEN push starts no workflow, silently). Review
+          the bump like any other commit — if the bucket is wrong, re-bump or fix
+          the \`release:\` label.
           EOF
 
       # The pushed commit is only useful if GitHub actually re-ran the PR's
@@ -239,6 +418,7 @@ jobs:
       - name: Verify the bump commit re-triggered the PR's checks
         if: github.event_name == 'pull_request' && steps.check.outputs.bump_bucket != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           NEW_SHA: ${{ steps.bump.outputs.new_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
