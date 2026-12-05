@@ -27,14 +27,20 @@
 # and that is the green check.
 #
 # The split exists because this workflow runs on `pull_request`, i.e. on the
-# PR's own copy of this file, and runs the PR's copy of `scripts/`. It holds no
-# credential at all. The write lives in `version-bump-autofix.yml`, whose
+# PR's own copy of this file. It loads `scripts/check-version-bump.mjs` from the
+# base commit (`$BASE_SHA`) and executes that copy, never the PR's, and it holds
+# no credential at all. The write lives in `version-bump-autofix.yml`, whose
 # definition always comes from the default branch, which checks out the PR head
 # only to read files, and which runs only base-branch scripts. That workflow
 # reads its PAT from the `release-push` environment, whose deployment branch
 # policy is `main` only: a `pull_request` or `merge_group` job cannot deploy the
 # environment, so a PR that adds `environment: release-push` to its own copy of
 # this file still cannot observe the secret.
+#
+# The base-script load closes the script half of the trust problem (issue #163):
+# a PR can no longer make the gate pass by editing `check-version-bump.mjs`. It
+# does not close the workflow-YAML path — a PR can still edit this file to skip
+# the gate. That is the separate trust problem tracked by #162.
 #
 # A later run on the bumped head re-checks the result through the GitHub API:
 # every auto-bump commit on the PR must read `verified: true` and have exactly
@@ -139,6 +145,27 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_ENV"
 
+      # A PR can edit its own scripts/check-version-bump.mjs, and on
+      # pull_request GitHub runs this workflow from the PR's copy. Run the
+      # checker from the base commit instead (issue #163): the required gate
+      # must not be able to certify itself. The script uses git in the working
+      # directory, so it can live outside the checkout; the versions are still
+      # read from the PR's merge tree via --head.
+      - name: Load the base commit's version-bump checker
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci"
+          checker="$RUNNER_TEMP/ci/check-version-bump.mjs"
+          if ! git show "${BASE_SHA}:scripts/check-version-bump.mjs" > "$checker"; then
+            echo "::error::cannot read scripts/check-version-bump.mjs at the merge-base ${BASE_SHA} — refusing to run the PR's copy"
+            exit 1
+          fi
+          if [[ ! -s "$checker" ]]; then
+            echo "::error::scripts/check-version-bump.mjs at ${BASE_SHA} is empty — refusing to run the PR's copy"
+            exit 1
+          fi
+          echo "running the base checker $(git rev-parse "${BASE_SHA}:scripts/check-version-bump.mjs") from ${BASE_SHA}"
+
       # The gate itself. Exit 0 = pass (green, nothing to do). Exit 3 means
       # "would fail only because the version never increased", the one case CI
       # can fix — but this run stays red: the default-branch autofix workflow
@@ -150,7 +177,7 @@ jobs:
       - name: Check the version bump
         run: |
           set +e
-          node scripts/check-version-bump.mjs --base "$BASE_SHA" --head "$HEAD_SHA" \
+          node "$RUNNER_TEMP/ci/check-version-bump.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --title "$PR_TITLE" --labels "$PR_LABELS"
           code=$?
           set -e

@@ -72,7 +72,9 @@ drift silently.
   `node scripts/bump-version.mjs --bump patch|minor|major --notes "…"`. Changes
   confined to `docs/`, `*.md`, `.github/` or `scripts/` are exempt, and
   `[no release]` in the title or the `no-release` label opts out. CI applies the
-  bump to in-repo branches; forks must run it themselves.
+  bump to in-repo branches; forks must run it themselves. The gate and auto-bump
+  execute the base branch's scripts, never the PR's, so editing `scripts/`
+  cannot change that PR's gate.
 - **Third-party actions must be pinned to a full 40-char commit SHA.** The
   `action pins (SHA)` job fails the PR otherwise — see
   [docs/SECURITY_POSTURE.md](docs/SECURITY_POSTURE.md).

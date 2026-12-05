@@ -75,6 +75,16 @@ When your PR changes user-facing code (anything outside `docs/`, `*.md`,
 node scripts/bump-version.mjs --bump <patch|minor|major> --notes "One curated line for [Unreleased]"
 ```
 
+`scripts/` is release-exempt, but the gate does not run your copy of it.
+`version-bump.yml` loads `scripts/check-version-bump.mjs` from the base commit
+it compares against (`$BASE_SHA`, the merge base of the PR's merge tree and the
+base branch) and runs that copy, and `version-bump-autofix.yml` loads both
+`check-version-bump.mjs` and `bump-version.mjs` from the base branch. A PR that
+edits either script therefore cannot change its own gate or the bump CI applies
+to it; the merged edit is used by later gate runs once it is part of the base
+branch. This closes the script path only — the workflow YAML itself is still
+PR-authored on `pull_request`, which is the separate trust problem in #162.
+
 - `--bump` applies the table above to the current workspace version; the script
   rewrites **exactly** these in one pass and verifies the result:
   - `Cargo.toml` — `[workspace.package] version`, the single source all five

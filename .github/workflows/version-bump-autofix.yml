@@ -5,7 +5,10 @@
 # bumped, this workflow repairs it. GitHub runs `workflow_run` workflows from
 # the default branch's definition, so a PR cannot edit this file, and this job
 # never executes PR code: it checks out the PR head to read its files, then runs
-# only the base branch's scripts.
+# only the base branch's scripts (`origin/<base_ref>`), never the PR's copies
+# (issue #163). The gate loads its checker from the merge base it evaluates;
+# this writer uses the fetched base tip, which is what the next gate run on the
+# bumped head will use. Both are base-branch code.
 #
 # The write credential is `RELEASE_PUSH_TOKEN`, stored on the `release-push`
 # environment. That environment's deployment branch policy is `main` only, so
@@ -144,10 +147,11 @@ jobs:
             echo "proceed=true"
           } >> "$GITHUB_OUTPUT"
 
-      # Run only the base branch's copies. `bump-version.mjs` derives ROOT from
-      # its own path, so the base copy must sit under the PR worktree's
-      # scripts/ to rewrite that tree; it is removed before staging. The
-      # checker runs from the repository root and can live in RUNNER_TEMP.
+      # Run only the base branch's copies, never the PR's (issue #163).
+      # `bump-version.mjs` derives ROOT from its own path, so the base copy must
+      # sit under the PR worktree's scripts/ to rewrite that tree; it is removed
+      # before staging. The checker runs from the repository root and can live
+      # in RUNNER_TEMP.
       - name: Load the base branch's scripts
         if: steps.context.outputs.proceed == 'true'
         env:
