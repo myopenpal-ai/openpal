@@ -107,7 +107,7 @@ notify-rust = "4"
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
 winreg = "0.56"
-windows = { version = "0.62", features = ["UI_Notifications"] }
+windows = { version = "0.101", features = ["UI_Notifications"] }
 
 # macOS notification permission and delivery (src/notify/macos.rs). A bundled
 # macOS app uses UNUserNotificationCenter for the permission and the posts,
