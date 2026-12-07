@@ -4,9 +4,13 @@
 # Batch policy (issue #84): routine version updates coalesce into ONE grouped
 # PR per ecosystem per week (`groups.*` with `applies-to: version-updates`),
 # and the auto-merge workflow (dependabot-automerge.yml) gates every Dependabot
-# PR against .github/dependabot-policy.json. Security-only updates are NOT
-# covered by the groups — `applies-to: version-updates` leaves them individual
-# and prompt, so they keep the fast lane out of the weekly batch.
+# PR against .github/dependabot-policy.json. The npm group is further limited to
+# `minor` + `patch`: a major bump arriving inside `routine-npm` can break the
+# whole batch (e.g. TypeScript outpacing @typescript-eslint's peer range), so
+# majors get their own individual PR, where dependabot-automerge already parks
+# them at `needs-human-review`. Security-only updates are NOT covered by the
+# groups — `applies-to: version-updates` leaves them individual and prompt, so
+# they keep the fast lane out of the weekly batch.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -37,6 +41,14 @@ updates:
     groups:
       routine-npm:
         applies-to: version-updates
+        # Minor/patch only: a major in the batch would break `npm ci` for every
+        # routine bump (e.g. a TypeScript major outrunning @typescript-eslint's
+        # peer range). Majors come as their own PR and are parked at
+        # `needs-human-review` by dependabot-automerge.yml. Nothing to remove
+        # once typescript-eslint catches up — the rule outlives that pin.
+        update-types:
+          - minor
+          - patch
         patterns:
           - "*"
 
