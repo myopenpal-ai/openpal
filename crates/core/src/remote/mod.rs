@@ -44,6 +44,7 @@ mod gateway;
 mod pairing;
 mod pin;
 mod store;
+pub mod tls_provider;
 mod wol;
 mod wol_status;
 

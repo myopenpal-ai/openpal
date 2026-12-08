@@ -83,7 +83,13 @@ pub fn run() {
     // `openpal-core`'s does, so with no process default installed it panics
     // (fatal on Android; silently swallowed on desktop). `let _`: `Err` just
     // means something else already installed one first, which is fine.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // `openpal-core` owns the provider choice (`ring`, not `aws-lc-rs`) and
+    // the single documented rustls 0.23.48 `#[allow(deprecated)]` — see its
+    // `src/remote/tls_provider.rs`. This crate's `openpal-core` dependency is
+    // also what unifies the `rustls` `ring` feature into the graph, which is
+    // what makes the provider exist for `tauri-plugin-updater`'s `reqwest` at
+    // all.
+    let _ = openpal_core::remote::tls_provider::install_ring_provider();
 
     // File logging is initialized in `BootState::initialize` (see `setup`
     // below), Phase 1 of the boot split — before the window even exists,

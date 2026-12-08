@@ -94,9 +94,11 @@ pub async fn start(
     // `axum-server`'s `tls-rustls-no-provider` feature deliberately doesn't
     // install a process-wide crypto provider (see `crates/core/Cargo.toml`'s
     // comment on this dependency) — `ring`, matching the rest of the
-    // workspace. Safe to call more than once: a second call just returns an
-    // `Err` this build ignores, since "already installed" isn't a failure.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // workspace (`crate::remote::tls_provider` owns that choice and the
+    // rustls 0.23.48 deprecation note). Safe to call more than once: a
+    // second call just returns an `Err` this build ignores, since "already
+    // installed" isn't a failure.
+    let _ = crate::remote::tls_provider::install_ring_provider();
 
     let config = axum_server::tls_rustls::RustlsConfig::from_der(vec![cert_der], key_der)
         .await

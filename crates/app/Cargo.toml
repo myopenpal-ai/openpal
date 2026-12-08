@@ -42,15 +42,6 @@ rand = "0.10"
 # resolves there. A second features list here, even one meant to mirror it,
 # is how vendored OpenSSL could silently land on macOS too.
 rusqlite = "0.43.0"
-# `lib.rs`'s startup crypto-provider install: `openpal-core`'s own `reqwest`
-# (0.12) falls back to `ring` per-client if no process default is installed,
-# but `tauri-plugin-updater`'s `reqwest` (0.13, pulled in transitively) has no
-# such fallback and panics outright on its first `Client::build()` — fatal on
-# Android (an unwind across the JNI boundary aborts the process), silently
-# swallowed on desktop (unwinds inside a tokio task). Same version/features as
-# `crates/core/Cargo.toml`'s `rustls` so the workspace stays on one crypto
-# backend (`ring`, not `aws-lc-rs` — see that file's comments for why).
-rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
 
 [dev-dependencies]
 tempfile = "3"

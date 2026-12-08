@@ -33,15 +33,12 @@
 //! hold its private key; matching a fingerprint alone doesn't protect
 //! against that if the signature itself is never checked.
 
+use crate::remote::tls_provider::ring_provider;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use std::sync::{Arc, Mutex};
-
-fn ring_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
 
 /// Trust-on-first-use verifier: accepts any certificate and records its
 /// fingerprint for the caller to read back afterward. Only ever used for
@@ -207,7 +204,7 @@ fn build_client_config(
 /// read back the fingerprint that connection actually presented once the
 /// gateway has accepted the pairing code, so it can be pinned from then on.
 pub fn tofu_client() -> Result<(reqwest::Client, Arc<CapturingVerifier>), String> {
-    let provider = ring_provider();
+    let provider = Arc::new(ring_provider());
     let verifier = Arc::new(CapturingVerifier::new(provider.clone()));
     let config = build_client_config(verifier.clone(), provider)?;
     let client = reqwest::Client::builder()
@@ -220,7 +217,7 @@ pub fn tofu_client() -> Result<(reqwest::Client, Arc<CapturingVerifier>), String
 /// A client pinned to `fingerprint_hex` — for every request to an
 /// already-paired gateway.
 pub fn pinned_client(fingerprint_hex: &str) -> Result<reqwest::Client, String> {
-    let provider = ring_provider();
+    let provider = Arc::new(ring_provider());
     let verifier: Arc<dyn ServerCertVerifier> = Arc::new(PinnedVerifier::new(
         fingerprint_hex.to_string(),
         provider.clone(),
@@ -246,7 +243,7 @@ mod tests {
         cert_der: Vec<u8>,
         key_der: Vec<u8>,
     ) -> (u16, tokio::task::JoinHandle<()>) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::remote::tls_provider::install_ring_provider();
         let config = axum_server::tls_rustls::RustlsConfig::from_der(vec![cert_der], key_der)
             .await
             .unwrap();

@@ -98,7 +98,7 @@ impl ServerCertVerifier for AcceptAnyCert {
 /// cert is self-signed by design, so TOFU pinning, not CA validation, is
 /// the actual trust mechanism).
 fn fetch_presented_cert_der(port: u16) -> Vec<u8> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(openpal_core::remote::tls_provider::ring_provider());
     let config = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .unwrap()
