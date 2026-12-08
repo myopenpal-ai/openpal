@@ -4468,7 +4468,6 @@ dependencies = [
  "rfd",
  "rodio",
  "rusqlite",
- "rustls",
  "serde",
  "serde_json",
  "tauri",

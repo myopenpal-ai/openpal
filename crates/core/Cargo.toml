@@ -82,7 +82,11 @@ mdns-sd = "0.22"
 # `gateway.rs` can explicitly install the process-wide `ring` crypto
 # provider before serving TLS — `axum-server`'s `tls-rustls-no-provider`
 # feature deliberately doesn't install one itself, and rustls panics
-# without one installed.
+# without one installed. rustls 0.23.48 deprecated `ring::default_provider()`
+# ("no support for post-quantum algorithms") without a non-deprecated way to
+# build the same provider, so that call now lives behind a single documented
+# `#[allow(deprecated)]` in `src/remote/tls_provider.rs` — the only place in
+# the workspace that should reach for it.
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
 # Prompt-injection detection (`crate::injection`): the classifier is a
 # quantized ONNX file run in-process. tract is pure Rust — its linalg crate
