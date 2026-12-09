@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import "../i18n";
 import ImproveView from "./ImproveView";
 import { resetAlertTracking, useStore } from "../state/store";
-import type { ChatEvent, EnhanceOutcome, Settings } from "../lib/types";
+import type { ChatEvent, EnhanceOutcome, ModelInfo, Settings } from "../lib/types";
 
 const { enhancePromptStream, updateSettings, stopGeneration } = vi.hoisted(() => ({
   enhancePromptStream: vi.fn(),
@@ -284,5 +284,48 @@ describe("ImproveView actions", () => {
     render(<ImproveView />);
     const heading = screen.getByRole("heading", { name: "Improve a message" });
     expect(heading.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+  });
+});
+
+describe("ImproveView model status and typing preload, matching New chat", () => {
+  const installed = {
+    spec: { id: "m", name: "Model M" },
+    status: { type: "installed", data: { path: "/models/m.gguf", sizeBytes: 1 } },
+  } as unknown as ModelInfo;
+  const useModel = vi.fn(async () => {});
+
+  beforeEach(() => {
+    useModel.mockClear();
+    useStore.setState({
+      engine: { type: "stopped" },
+      engineBusy: false,
+      userStoppedModel: false,
+      models: [installed],
+      settings: {
+        autoUnloadEnabled: true,
+        chatBackend: "local",
+        selectedModelId: "m",
+        improveToneInstructions: "",
+        writingToolsEnabled: true,
+      } as unknown as Settings,
+      useModel,
+    });
+  });
+
+  it("shows New chat's status phrase instead of the local-first note", () => {
+    render(<ImproveView />);
+    expect(screen.getByText("Pick a model to get started")).toBeInTheDocument();
+    expect(
+      screen.queryByText("This uses the same AI you're already chatting with, never a second model."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("loads the selected model when the user starts typing", async () => {
+    const user = userEvent.setup();
+    render(<ImproveView />);
+
+    await user.type(screen.getByLabelText("Your message"), "hello");
+
+    expect(useModel).toHaveBeenCalledWith("m");
   });
 });

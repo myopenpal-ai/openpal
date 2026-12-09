@@ -1407,8 +1407,7 @@
     "correcting": "Correcting…",
     "stop": "Stop",
     "runTranslate": "Translate",
-    "runCorrect": "Correct",
-    "localFirstNote": "Nothing you type here leaves your Mac."
+    "runCorrect": "Correct"
   },
   "improveView": {
     "title": "Improve a message",
@@ -1431,8 +1430,7 @@
     "toneCustom": "Custom",
     "customToneLabel": "Your instructions",
     "customTonePlaceholder": "e.g. Make it warmer and shorter.",
-    "tooLong": "This message is too long to improve. Try something shorter.",
-    "localNote": "This uses the same AI you're already chatting with, never a second model."
+    "tooLong": "This message is too long to improve. Try something shorter."
   },
   "markdown": {
     "languageLabel": "Language: {{language}}",

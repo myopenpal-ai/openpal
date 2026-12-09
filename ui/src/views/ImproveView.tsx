@@ -6,6 +6,8 @@ import { keptStatus, MAX_DRAFT_CHARS } from "../lib/draftImprover";
 import type { ChatEvent, ImproveTone } from "../lib/types";
 import QueuedNotice from "../components/QueuedNotice";
 import IconActionButton from "../components/IconActionButton";
+import { useModelStatusHint } from "../components/useModelStatusHint";
+import { useTypingModelPreload } from "../components/useTypingModelPreload";
 import {
   CheckIcon,
   ClearIcon,
@@ -101,6 +103,13 @@ export default function ImproveView() {
   const [customInstructions, setCustomInstructions] = useState(
     () => useStore.getState().settings?.improveToneInstructions ?? "",
   );
+
+  // Same smart load/unload behaviour as New chat: starting to type warms the
+  // selected model instead of waiting for the Improve button.
+  useTypingModelPreload(draft);
+  // The same status phrase New chat shows under its composer ("Warming up…",
+  // "Pick a model to get started"), replacing the old local-first note.
+  const statusHint = useModelStatusHint();
 
   // StrictMode-safe request guard, same shape as WritingToolsScreen.
   const requestSeq = useRef(0);
@@ -355,7 +364,12 @@ export default function ImproveView() {
             )}
           </div>
 
-          <p className="writing-tools-local-note">{t("improveView.localNote")}</p>
+          <p
+            className="writing-tools-status"
+            style={{ visibility: statusHint ? "visible" : "hidden" }}
+          >
+            {statusHint || "\u00a0"}
+          </p>
         </div>
       </div>
     </div>

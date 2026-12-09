@@ -7,6 +7,8 @@ import type { ChatEvent } from "../lib/types";
 import { useCloseOnScroll } from "../components/Dropdown";
 import QueuedNotice from "../components/QueuedNotice";
 import IconActionButton from "../components/IconActionButton";
+import { useModelStatusHint } from "../components/useModelStatusHint";
+import { useTypingModelPreload } from "../components/useTypingModelPreload";
 import {
   CheckIcon,
   ClearIcon,
@@ -124,6 +126,13 @@ export default function WritingToolsScreen({ mode }: { mode: WritingToolsMode })
   // Whether Correct has produced a correction yet: gates Copy/Download, so
   // they act on a corrected text rather than on the user's own paste.
   const [hasResult, setHasResult] = useState(false);
+
+  // Same smart load/unload behaviour as New chat: starting to type warms the
+  // selected model instead of waiting for the Run button.
+  useTypingModelPreload(sourceText);
+  // The same status phrase New chat shows under its composer ("Warming up…",
+  // "Pick a model to get started"), replacing the old local-first note.
+  const statusHint = useModelStatusHint();
 
   // StrictMode-safe request guard (same shape as Discover.tsx): a stale
   // response from an abandoned request, or one that lands after unmount,
@@ -602,7 +611,12 @@ export default function WritingToolsScreen({ mode }: { mode: WritingToolsMode })
             )}
           </div>
 
-          <p className="writing-tools-local-note">{t("writingTools.localFirstNote")}</p>
+          <p
+            className="writing-tools-status"
+            style={{ visibility: statusHint ? "visible" : "hidden" }}
+          >
+            {statusHint || "\u00a0"}
+          </p>
         </div>
       </div>
     </div>

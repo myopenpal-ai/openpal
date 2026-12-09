@@ -1407,8 +1407,7 @@
     "correcting": "Correction…",
     "stop": "Arrêter",
     "runTranslate": "Traduire",
-    "runCorrect": "Corriger",
-    "localFirstNote": "Rien de ce que vous tapez ici ne quitte votre Mac."
+    "runCorrect": "Corriger"
   },
   "improveView": {
     "title": "Améliorer un message",
@@ -1431,8 +1430,7 @@
     "toneCustom": "Personnalisé",
     "customToneLabel": "Vos consignes",
     "customTonePlaceholder": "Ex. : rendez-le plus chaleureux et plus court.",
-    "tooLong": "Ce message est trop long à améliorer. Essayez quelque chose de plus court.",
-    "localNote": "Ceci utilise la même IA que celle avec qui vous discutez déjà, jamais un second modèle."
+    "tooLong": "Ce message est trop long à améliorer. Essayez quelque chose de plus court."
   },
   "markdown": {
     "languageLabel": "Langage : {{language}}",

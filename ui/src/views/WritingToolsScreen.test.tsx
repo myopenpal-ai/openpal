@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import "../i18n";
 import WritingToolsScreen from "./WritingToolsScreen";
 import { resetAlertTracking, useStore } from "../state/store";
-import type { ChatEvent } from "../lib/types";
+import type { ChatEvent, ModelInfo, Settings } from "../lib/types";
 
 const { correctStream, translateStream, stopGeneration, copyText, saveWritingToolResult, pickAttachments } =
   vi.hoisted(() => ({
@@ -396,5 +396,62 @@ describe("Correct mode — page title", () => {
     render(<WritingToolsScreen mode="correct" />);
     const heading = screen.getByRole("heading", { name: "Correct" });
     expect(heading.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+  });
+});
+
+describe("model status and typing preload, matching New chat", () => {
+  const installed = {
+    spec: { id: "m", name: "Model M" },
+    status: { type: "installed", data: { path: "/models/m.gguf", sizeBytes: 1 } },
+  } as unknown as ModelInfo;
+  const useModel = vi.fn(async () => {});
+
+  beforeEach(() => {
+    useModel.mockClear();
+    useStore.setState({
+      engine: { type: "stopped" },
+      engineBusy: false,
+      userStoppedModel: false,
+      models: [installed],
+      settings: {
+        autoUnloadEnabled: true,
+        chatBackend: "local",
+        selectedModelId: "m",
+        writingToolsEnabled: true,
+      } as unknown as Settings,
+      useModel,
+    });
+  });
+
+  it("shows New chat's status phrase instead of the local-first note", () => {
+    render(<WritingToolsScreen mode="translate" />);
+    expect(screen.getByText("Pick a model to get started")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing you type here leaves your Mac.")).not.toBeInTheDocument();
+  });
+
+  it("shows the warming-up phrase while the model starts", () => {
+    useStore.setState({
+      engine: { type: "starting", data: { modelId: "m", progressPercent: null } },
+    });
+    render(<WritingToolsScreen mode="translate" />);
+    expect(screen.getByText("Warming up, just a moment…")).toBeInTheDocument();
+  });
+
+  it("loads the selected model when the user starts typing in Translate", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="translate" />);
+
+    await user.type(screen.getByLabelText("Your text"), "hello");
+
+    expect(useModel).toHaveBeenCalledWith("m");
+  });
+
+  it("loads the selected model when the user starts typing in Correct", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="correct" />);
+
+    await user.type(screen.getByLabelText("Your text"), "hello");
+
+    expect(useModel).toHaveBeenCalledWith("m");
   });
 });
