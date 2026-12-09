@@ -1381,6 +1381,17 @@ export interface AvailableUpdate {
   pubDate: string;
 }
 
+/** Why `checkForUpdate` failed, as returned by the Rust command. `code`
+ * lets the UI localise the cases it knows about; `message` is always a
+ * user-safe English fallback. Mirrors `UpdateCheckError` in
+ * `crates/app/src/commands.rs`. */
+export type UpdateCheckCode = "noPackage" | "other";
+
+export interface UpdateCheckError {
+  code: UpdateCheckCode;
+  message: string;
+}
+
 /** A newer llama.cpp AI engine build, as returned by `checkForEngineUpdate`. */
 export interface EngineUpdateInfo {
   currentTag: string;

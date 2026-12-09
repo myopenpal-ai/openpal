@@ -148,7 +148,12 @@ The moment a **second collaborator with write access** joins:
   narrow GitHub App tokens for any future automation.
 - [ ] On any account-security incident: rotate the Tauri keypair **and** update
   `crates/app/tauri.conf.json`'s baked-in pubkey in the same change
-  (docs/RELEASING.md).
+  (docs/RELEASING.md). That config value must stay in Tauri's `.pub`-file
+  form (BASE64 of the two-line minisign text), not the bare `RW…` line the
+  `TAURI_SIGNING_PUBLIC_KEY` secret carries: Portable accepts either, but
+  `tauri-plugin-updater` only accepts the `.pub` form, and `bundler
+  feed-check` fails the release if the compiled key parses for one SKU but
+  not the other.
 
 ## 5. Risks deliberately not closed (tracked)
 
