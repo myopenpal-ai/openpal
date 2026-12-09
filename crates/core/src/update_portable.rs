@@ -86,7 +86,13 @@ pub async fn download_portable_update(
 }
 
 pub(crate) fn verify_signature(path: &Path, signature_b64: &str, pubkey_b64: &str) -> Result<()> {
-    let pubkey = PublicKey::from_base64(pubkey_b64).map_err(|e| {
+    let key_line = minisign_pubkey_line(pubkey_b64).ok_or_else(|| {
+        tracing::error!(
+            "update: the configured updater pubkey is invalid in both consumer formats"
+        );
+        Error::Update(VERIFY_MSG.to_string())
+    })?;
+    let pubkey = PublicKey::from_base64(&key_line).map_err(|e| {
         tracing::error!("update: the configured updater pubkey is invalid: {e}");
         Error::Update(VERIFY_MSG.to_string())
     })?;
@@ -101,6 +107,48 @@ pub(crate) fn verify_signature(path: &Path, signature_b64: &str, pubkey_b64: &st
         tracing::warn!("update: signature verification failed: {e}");
         Error::Update(VERIFY_MSG.to_string())
     })
+}
+
+/// Extract the bare minisign key line (`RW…`) from whatever form the
+/// `plugins.updater.pubkey` config value is in.
+///
+/// The same value feeds two consumers with incompatible formats:
+/// `tauri-plugin-updater` base64-decodes it to the whole `.pub` file text and
+/// calls [`PublicKey::decode`], while Portable/engine verification calls
+/// [`PublicKey::from_base64`] on the bare 42-byte key line. `tauri.conf.json`
+/// stores the `.pub`-file form (what the plugin requires); this normalizer
+/// also keeps accepting the older bare form, so a locally overridden or
+/// rotating value cannot silently break the Portable path.
+///
+/// Accepted inputs:
+/// - the bare `RW…` line (the pre-fix config value),
+/// - the `.pub` file content, i.e. base64 of the two-line minisign text,
+/// - a literal two-line `.pub` text.
+///
+/// Returns `None` if none of those contain a parseable public key.
+pub(crate) fn minisign_pubkey_line(value: &str) -> Option<String> {
+    use base64::Engine as _;
+
+    // Direct: the raw key line (or a literal second line) parses as-is.
+    if PublicKey::from_base64(value).is_ok() {
+        return Some(value.to_string());
+    }
+
+    // A literal `.pub` text: the key is on the second non-empty line.
+    if let Some(line) = value.lines().nth(1) {
+        if PublicKey::from_base64(line).is_ok() {
+            return Some(line.to_string());
+        }
+    }
+
+    // The config value Tauri expects: base64 of the whole `.pub` text.
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .ok()?;
+    let text = std::str::from_utf8(&decoded).ok()?;
+    text.lines()
+        .find(|line| PublicKey::from_base64(line).is_ok())
+        .map(str::to_string)
 }
 
 /// Unpack `archive` into `dest_dir` (recreated fresh) and return the path to
@@ -444,5 +492,49 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
 
         assert_eq!(find_by_name(dir.path(), "OpenPal.app", 2), None);
+    }
+
+    // -- pubkey format normalisation ---------------------------------------
+
+    /// The raw key compiled into the app before this fix (and the line the
+    /// CI smoke secret still carries).
+    const RAW_KEY: &str = "RWQIz5dTTFV5d+qB5/dbMJ13Xh7uQZlHHb6HYavwWlVoJVCQ0CMtHLRi";
+    /// The same key as Tauri's `.pub`-file content: base64 of the two-line
+    /// minisign text. This is what `plugins.updater.pubkey` must hold for
+    /// `tauri-plugin-updater`'s `base64_to_string` + `PublicKey::decode`.
+    const TAURI_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgNzc3OTU1NEM1Mzk3Q0YwOApSV1FJejVkVFRGVjVkK3FCNS9kYk1KMTNYaDd1UVpsSEhiNkhZYXZ3V2xWb0pWQ1EwQ010SExSaQo=";
+
+    #[test]
+    fn minisign_pubkey_line_accepts_the_bare_key() {
+        assert_eq!(minisign_pubkey_line(RAW_KEY).as_deref(), Some(RAW_KEY));
+    }
+
+    #[test]
+    fn minisign_pubkey_line_accepts_tauris_pub_file_format() {
+        // The regression that broke Full installs: the config value is the
+        // `.pub` file (base64 of the two-line text), not the bare line.
+        assert_eq!(minisign_pubkey_line(TAURI_PUBKEY).as_deref(), Some(RAW_KEY));
+
+        // Both consumers must parse the same config value.
+        use base64::Engine as _;
+        let text = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(TAURI_PUBKEY)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(PublicKey::decode(&text).is_ok());
+    }
+
+    #[test]
+    fn minisign_pubkey_line_accepts_literal_pub_text() {
+        let text = format!("untrusted comment: minisign public key\n{RAW_KEY}\n");
+        assert_eq!(minisign_pubkey_line(&text).as_deref(), Some(RAW_KEY));
+    }
+
+    #[test]
+    fn minisign_pubkey_line_rejects_garbage() {
+        assert_eq!(minisign_pubkey_line("not a key"), None);
+        assert_eq!(minisign_pubkey_line(""), None);
     }
 }

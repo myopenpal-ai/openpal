@@ -362,11 +362,20 @@ Everything below is the whole job; there are no unrecorded steps.
     keypair, required by the per-target smoke gate (`smoke` fails closed
     without it). It is the bare `RW…` string: if your keypair is stored as a
     `.pub` file, base64-decode the file and take its second line.
-- The same `RW…` string is **baked into the app**: `crates/app/tauri.conf.json`
-  → `plugins.updater.pubkey`. That compiled-in key is what an installed app
-  verifies downloaded artifacts against — the secret above only gates CI. When
-  the keypair rotates, update the three secrets *and* this file in the same
-  change, or the smoke gate passes while real installs reject every artifact.
+- The pubkey **baked into the app** lives at `crates/app/tauri.conf.json` →
+  `plugins.updater.pubkey`, and it is **not** the bare `RW…` line. Tauri's
+  updater base64-decodes that config value and parses the result as a
+  minisign `.pub` file, so it must hold the `.pub`-file content itself — one
+  BASE64 string wrapping the two-line text
+  (`untrusted comment: minisign public key …` + the `RW…` line). The app's
+  Portable verifier accepts either spelling (`update_portable::minisign_pubkey_line`),
+  but the Full SKU only accepts the `.pub` form; `bundler feed-check` and
+  `bundler manifest --full-dir` both validate it, and `manifest` refuses to
+  publish a signature the compiled key does not verify. When the keypair
+  rotates, update the three secrets *and* this file in the same change, or
+  the smoke gate passes while real installs reject every artifact. (Before
+  issue #176 this field held the bare `RW…` line: Portable worked, every
+  Full-SKU update failed.)
 - For a patch release with no stabilization period, tag from `main` directly;
   for a release that needs a stabilization window, cut `release/vX.Y` from
   `main` first and land only fixes there, then **merge it back into `main`**
@@ -596,9 +605,11 @@ cargo run -p openpal-bundler -- release           # build + sign + notarize
    artifacts — the command signs the archive, derives each platform's
    download URL from the actual file name, and uploads with `--clobber`, so
    the manifest's `platforms` URLs always match what the release carries (no
-   hand-editing; this is what keeps in-app install from 404ing). Needs the
-   updater `TAURI_SIGNING_PRIVATE_KEY`/`_PASSWORD` env vars, like any
-   publish run:
+   hand-editing; this is what keeps in-app install from 404ing). The updater
+   archive is named per version and architecture
+   (`OpenPal_X.Y.Z_aarch64.app.tar.gz` / `…_x64.app.tar.gz`) so the two macOS
+   legs cannot overwrite each other on the shared release. Needs the updater
+   `TAURI_SIGNING_PRIVATE_KEY`/`_PASSWORD` env vars, like any publish run:
 
 ```bash
 cargo run -p openpal-bundler -- manifest \
@@ -607,16 +618,39 @@ cargo run -p openpal-bundler -- manifest \
 
    Run this on every machine a Full SKU was built for (arm64 + Intel
    together produce both macOS entries); each run merges into the draft's
-   `latest.json` rather than overwriting it.
+   `latest.json` rather than overwriting it. The command verifies the
+   signature it just produced against the pubkey compiled into
+   `crates/app/tauri.conf.json` and fails rather than upload an archive the
+   app would reject.
 
-3. Verify end to end on each Full-SKU machine before promoting: install the
+3. Verify the draft feed carries both SKUs — a Portable-only `latest.json` is
+   exactly the shape that used to break every Full-SKU update (issue #176):
+
+```bash
+gh release download vX.Y.Z --pattern latest.json --dir /tmp/feed
+cargo run -p openpal-bundler -- feed-check --manifest /tmp/feed/latest.json
+```
+
+   It must report a Portable block plus Full packages for `darwin-aarch64`
+   and `darwin-x86_64`, with Tauri-format signatures. The promote workflow
+   runs this same gate and refuses to publish a draft that fails it.
+
+4. Verify end to end on each Full-SKU machine before promoting: install the
    cut, wait for the 5-second auto-check (or Settings → "Check for updates
    now"), and confirm the **download and install** step — not just the check —
    completes and the app relaunches on the new version, with no `404` /
    `update install failed` in the log.
 
-4. Promote the draft with the same command as the Portable cut (step 5
+5. Promote the draft with the same command as the Portable cut (step 5
    above) — one release carries both SKUs' artifacts and manifest blocks.
+
+**Installs stuck on the broken feeds.** A Full install of `v0.6.0` or
+`v0.7.0` cannot fix itself through the updater: those builds shipped the
+wrong pubkey/feed state, so the check fails before download. Recover by
+installing the current `.dmg` from the GitHub Release by hand (or moving that
+machine to the Portable SKU); the fix takes effect from the next Full cut
+(`v0.7.1` onward), which both verifies and advertises packages for both
+macOS arches.
 
 Nightly (`b*`) cuts never go through this path: `--full-dir` is only ever
 run by a human against a `v*` cut, and pre-releases are invisible to the

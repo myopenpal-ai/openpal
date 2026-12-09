@@ -10,6 +10,7 @@ import {
 import { createEngineTracker, type EngineAlertEvent, stepEngineTracker } from "../lib/engineEvents";
 import { engineModelName } from "../lib/format";
 import { applyTheme, normalizeTheme } from "../lib/theme";
+import { updateCheckErrorMessage } from "../lib/updateError";
 import {
   branchAnchorKey,
   type BranchPoint,
@@ -3796,7 +3797,8 @@ export const useStore = create<Store>()((set, get) => ({
     } catch (err: unknown) {
       // A silent auto-check must never surface an error dialog on its own —
       // only a manual "Check for updates now" does.
-      set(manual ? { updateStatus: "error", updateError: String(err) } : { updateStatus: "idle" });
+      const message = updateCheckErrorMessage(err);
+      set(manual ? { updateStatus: "error", updateError: message } : { updateStatus: "idle" });
     }
   },
 

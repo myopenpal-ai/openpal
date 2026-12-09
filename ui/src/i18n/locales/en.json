@@ -308,7 +308,10 @@
         "hint": "OpenPal {{version}}. To keep you safe, OpenPal checks the update feed after each launch and blocks versions with a published critical flaw. When on, it also offers newer versions after launch. No other data is sent.",
         "unavailableOnMobile": "Updates for this app come through the Play Store.",
         "checking": "Checking…",
-        "checkNow": "Check for updates now"
+        "checkNow": "Check for updates now",
+        "errors": {
+          "noPackage": "There's no update package for this Mac yet. Please try again later."
+        }
       },
       "engineUpdates": {
         "label": "AI engine updates",

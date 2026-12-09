@@ -12,7 +12,10 @@
 #    release, the only step that makes /releases/latest/download/latest.json
 #    resolve (drafts and `b*` pre-releases are invisible to /releases/latest),
 #    then verify both configured feeds resolve. Rejects non-`v*` tags and
-#    pre-releases, treats an already-published tag as a no-op.
+#    pre-releases, treats an already-published tag as a no-op, and refuses to
+#    promote a feed whose `platforms` block lacks a usable Full package for
+#    every macOS arch (`bundler feed-check`) — the Portable-only cut that
+#    silently broke Full-SKU updates in issue #176.
 #
 # 2. `engine` (when `engine_refresh` is enabled) — the engine-feed bootstrap/
 #    refresh that engine-update.yml runs on the schedule: `fetch-engine` +
@@ -100,6 +103,7 @@ jobs:
       contents: write
     steps:
       - name: Verify the release is a promote-able draft
+        id: draft
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
@@ -123,14 +127,50 @@ jobs:
             exit 1
           fi
 
+          echo "is_draft=$is_draft" >> "$GITHUB_OUTPUT"
           if [[ "$is_draft" == "false" ]]; then
             # Idempotent rerun: an already-public stable release is a no-op.
-            echo "$TAG is already published (not a draft) — nothing to do."
+            echo "$TAG is already published (not a draft)."
           else
-            echo "Promoting draft $TAG (gh release edit --draft=false)…"
-            gh release edit "$TAG" --draft=false --repo myopenpal-ai/openpal
-            echo "✓ $TAG promoted — /releases/latest now resolves to it."
+            echo "$TAG is a draft, ready to promote."
           fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-14
+        with:
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: publish-update-feeds-promote
+
+      # Refuse to make a feed live that Full-SKU installs cannot use. The
+      # v0.7.0 cut carried Portable packages only, and `/releases/latest`
+      # went live anyway; every Full-SKU check then failed with "check your
+      # internet" (issue #176). This gate runs before `gh release edit
+      # --draft=false`, so a bad draft simply stays a draft.
+      - name: Gate on Full-SKU packages
+        env:
+          TAG: ${{ inputs.promote_tag }}
+        run: |
+          set -euo pipefail
+          feed_dir="$RUNNER_TEMP/app-feed"
+          mkdir -p "$feed_dir"
+          gh release download "$TAG" --repo myopenpal-ai/openpal \
+            --pattern latest.json --dir "$feed_dir"
+          cargo run -p openpal-bundler -- feed-check \
+            --manifest "$feed_dir/latest.json"
+
+      - name: Promote the draft
+        if: steps.draft.outputs.is_draft == 'true'
+        env:
+          TAG: ${{ inputs.promote_tag }}
+        run: |
+          set -euo pipefail
+          echo "Promoting draft $TAG (gh release edit --draft=false)…"
+          gh release edit "$TAG" --draft=false --repo myopenpal-ai/openpal
+          echo "✓ $TAG promoted — /releases/latest now resolves to it."
 
       - name: Verify both update feeds resolve
         env:
@@ -147,7 +187,10 @@ jobs:
             fi
           }
           failed=0
-          verify "app feed" "https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json" || failed=1
+          # The live app feed must still satisfy both SKUs and every advertised
+          # Full asset must resolve now that the release is public.
+          cargo run -p openpal-bundler -- feed-check \
+            --feed-url "https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json" || failed=1
           verify "engine feed" "https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json" || failed=1
           exit "$failed"
 

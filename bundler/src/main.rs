@@ -20,10 +20,13 @@
 //!   cargo run -p openpal-bundler -- engine-manifest --target macos-arm64
 //!   cargo run -p openpal-bundler -- resolve-engine-tag
 //!   cargo run -p openpal-bundler -- smoke --target macos-arm64 --artifact target/portable/OpenPal-portable-macos-arm64.zip --manifest latest.json --tag v0.2.0
+//!   cargo run -p openpal-bundler -- feed-check --feed-url https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
+//!   cargo run -p openpal-bundler -- feed-check --manifest target/latest.json
 
 mod build;
 mod doctor;
 mod engine_manifest;
+mod feed_check;
 mod fetch;
 mod icon;
 mod licensing;
@@ -32,6 +35,7 @@ mod model;
 mod node;
 mod paths;
 mod portable;
+mod pubkey;
 mod signing;
 mod smoke;
 mod stage_plugins;
@@ -218,6 +222,27 @@ enum Command {
         #[arg(long)]
         tag: String,
     },
+    /// Fail unless the app update feed has the shape both SKUs need: a
+    /// Portable block, and a Full `platforms` entry for every target (default:
+    /// both macOS arches) with a Tauri-format signature. Also proves the
+    /// compiled `plugins.updater.pubkey` parses in both consumers' formats and,
+    /// with `--feed-url`, that every advertised Full URL resolves.
+    FeedCheck {
+        /// Live feed to download and inspect (probes each advertised URL).
+        #[arg(long, conflicts_with = "manifest")]
+        feed_url: Option<String>,
+        /// Local `latest.json` (e.g. a draft) to inspect without probing.
+        #[arg(long, conflicts_with = "feed_url")]
+        manifest: Option<PathBuf>,
+        /// Platform key the feed must carry; repeat or comma-separate.
+        /// Defaults to `darwin-aarch64,darwin-x86_64`.
+        #[arg(long = "target", value_delimiter = ',')]
+        targets: Vec<String>,
+        /// `tauri.conf.json` to read the compiled pubkey from. Defaults to the
+        /// repo's `crates/app/tauri.conf.json`.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Package, sign, and publish the currently-staged llama.cpp engine
     /// (crates/app/resources/llama/) as an OpenPal-controlled, minisign-signed
     /// artifact on the rolling `engine-latest` GitHub Release — the channel the
@@ -311,5 +336,16 @@ fn main() -> anyhow::Result<()> {
             manifest,
             tag,
         } => smoke::run(&target, &artifact, &manifest, &tag),
+        Command::FeedCheck {
+            feed_url,
+            manifest,
+            targets,
+            config,
+        } => feed_check::run(
+            feed_url.as_deref(),
+            manifest.as_deref(),
+            &targets,
+            config.as_deref(),
+        ),
     }
 }
