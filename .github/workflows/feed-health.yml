@@ -11,7 +11,10 @@
 # fixed `lts` download channel myopenpal.ai's buttons point at
 # (releases/download/lts/lts.json) — including the five bundle URLs that
 # channel serves, because a deleted asset 404s one platform's download button
-# while the index itself still resolves.
+# while the index itself still resolves. The app feed is checked harder than
+# "200": `bundler feed-check` proves the manifest carries a Portable block and
+# a usable Full package for every macOS arch, so a Portable-only cut can no
+# longer leave Full-SKU update checks silently failing (issue #176).
 #
 # Deliberately NOT a PR gate — no pull_request / merge_group triggers, so it
 # can never block the merge queue; it runs nightly and on demand only.
@@ -45,16 +48,33 @@ jobs:
     name: check update feeds
     runs-on: ubuntu-latest
     steps:
-      - name: App feed (latest.json)
+      # The app feed used to be asserted only for HTTP 200, so a Portable-only
+      # release stayed green while every Full-SKU update check failed (issue
+      # #176). `feed-check` downloads the manifest and proves both SKUs can use
+      # it: a Portable block, a Full `platforms` entry for each macOS arch with
+      # a Tauri-format signature, and (with --feed-url) each advertised asset
+      # resolving. It also proves the pubkey compiled into the app parses in
+      # both consumers' formats.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-14
+        with:
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: feed-health
+
+      - name: App feed (latest.json) can update both SKUs
         env:
           URL: https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
         run: |
           set -euo pipefail
-          if curl -fsSL --max-time 30 -A "openpal-feed-health" "$URL" -o /dev/null; then
+          if cargo run -p openpal-bundler -- feed-check --feed-url "$URL"; then
             echo "OK: $URL"
           else
-            echo "::error::app update feed is DOWN: $URL"
-            echo "::error::No stable release is promoted (or it was deleted) — /releases/latest/download/latest.json must resolve for in-app updates (docs/RELEASING.md). The update gate fails open, so this check is the only alarm users and devs have."
+            echo "::error::app update feed is DOWN or unusable: $URL"
+            echo "::error::No stable release is promoted (or it was deleted / cut without Full-SKU packages) — /releases/latest/download/latest.json must resolve AND carry a Portable block plus a Full platforms entry for both macOS arches for in-app updates (docs/RELEASING.md → Full SKU cuts). The update gate fails open, so this check is the only alarm users and devs have."
             exit 1
           fi
 
@@ -112,6 +132,7 @@ jobs:
           ## Public feeds: all healthy
 
           - app feed: https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
+            (Portable block + Full packages for both macOS arches, all assets resolve)
           - engine feed: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
           - LTS channel: https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json + five bundles
           EOF

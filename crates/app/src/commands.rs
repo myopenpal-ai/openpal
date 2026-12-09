@@ -5294,6 +5294,11 @@ pub fn factory_reset(app: tauri::AppHandle, state: State<'_, BootState>) -> Resu
 
 const CHECK_FAILED_MSG: &str =
     "Couldn't check for updates. Check your internet connection and try again.";
+/// A newer version is published, but not for this machine's platform (or the
+/// feed has no Full-SKU entries at all — see `has_full_package`). Distinct
+/// from the offline copy so a Portable-only feed no longer reads as a broken
+/// internet connection. Mirrored by the `noPackage` code the UI localises.
+const NO_PACKAGE_MSG: &str = "There's no update package for this Mac yet. Please try again later.";
 const NO_UPDATE_MSG: &str = "No update is available right now.";
 const NOT_CONFIGURED_MSG: &str = "Checking for updates isn't set up yet.";
 /// The active engine build is declared unsafe by the engine manifest (see
@@ -5351,6 +5356,11 @@ fn resolve_endpoint(app: &tauri::AppHandle) -> Result<String, String> {
 /// still be signed with the real key, so the whole check→verify→apply path
 /// is exercised as-is. Empty until a real keypair is generated, which fails
 /// closed here rather than trusting an unset key.
+///
+/// `tauri.conf.json` stores the value in Tauri's `.pub`-file format (what
+/// `tauri-plugin-updater` requires); `openpal_core::update_portable`'s
+/// verifier normalises either that or the older bare `RW…` line, so this
+/// function intentionally returns the configured value untouched.
 fn resolve_pubkey(app: &tauri::AppHandle) -> Result<String, String> {
     let pubkey = updater_json(app)
         .get("pubkey")
@@ -5376,7 +5386,8 @@ fn update_client() -> Result<reqwest::Client, String> {
 }
 
 /// The Full-SKU updater, using `tauri.conf.json`'s configured pubkey as-is
-/// and overriding only the endpoint when `OPENPAL_UPDATE_ENDPOINT` is set.
+/// (Tauri's `.pub`-file format — see `docs/RELEASING.md`) and overriding only
+/// the endpoint when `OPENPAL_UPDATE_ENDPOINT` is set.
 fn full_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
     match std::env::var("OPENPAL_UPDATE_ENDPOINT") {
@@ -5389,6 +5400,55 @@ fn full_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater,
                 .map_err(internal)
         }
         Err(_) => app.updater().map_err(internal),
+    }
+}
+
+/// Map a re-check failure from `tauri-plugin-updater` to the message the UI
+/// already knows how to show. The plugin runs `get_urls` before comparing
+/// versions, so a feed with no package for this machine surfaces as
+/// `TargetNotFound`/`TargetsNotFound` even when the installed version is
+/// current; that is the "no package" state, not a network failure.
+fn full_install_check_error(err: &tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error as E;
+    match err {
+        E::TargetNotFound(_) | E::TargetsNotFound(_) => NO_PACKAGE_MSG.to_string(),
+        _ => CHECK_FAILED_MSG.to_string(),
+    }
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateCheckCode {
+    /// A newer version is published, but not for this machine's platform.
+    NoPackage,
+    /// Any other failure (offline, malformed feed, Android, not configured).
+    Other,
+}
+
+/// A failed `check_for_update`, tagged so the UI can localise the cases it
+/// knows about. `message` is always the user-safe English fallback the Rust
+/// side has returned all along; `code` lets the frontend swap in a translated
+/// sentence where one exists (today: `noPackage`).
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckError {
+    pub code: UpdateCheckCode,
+    pub message: String,
+}
+
+impl UpdateCheckError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            code: UpdateCheckCode::Other,
+            message: message.into(),
+        }
+    }
+
+    fn no_package() -> Self {
+        Self {
+            code: UpdateCheckCode::NoPackage,
+            message: NO_PACKAGE_MSG.to_string(),
+        }
     }
 }
 
@@ -5417,7 +5477,7 @@ impl From<openpal_core::update::AvailableUpdate> for AvailableUpdate {
 pub async fn check_for_update(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-) -> Result<Option<AvailableUpdate>, String> {
+) -> Result<Option<AvailableUpdate>, UpdateCheckError> {
     if cfg!(target_os = "android") {
         // Play Store policy doesn't want a self-updating APK, and
         // `tauri-plugin-updater`'s manifest-based flow isn't the Android
@@ -5427,28 +5487,46 @@ pub async fn check_for_update(
         // `updateStatus: "idle"` (ui/src/state/store.ts); only a manual
         // "Check for updates now" click shows this message, which is the
         // accurate answer to that question here.
-        return Err(ANDROID_UPDATE_MSG.to_string());
+        return Err(UpdateCheckError::other(ANDROID_UPDATE_MSG));
     }
-    if state.paths.portable {
-        let endpoint = resolve_endpoint(&app)?;
-        let client = update_client()?;
-        let manifest = openpal_core::update::fetch_manifest(&client, &endpoint)
-            .await
-            .map_err(friendly)?;
-        let current = openpal_core::update::current_version();
-        Ok(openpal_core::update::is_update_available(&current, &manifest).map(Into::into))
-    } else {
-        let updater = full_updater(&app)?;
-        let update = updater.check().await.map_err(|e| {
-            tracing::warn!("update check failed: {e}");
-            CHECK_FAILED_MSG.to_string()
+
+    // Both SKUs read the same raw manifest here: Portable needs its
+    // `portable` entry to apply an update, and Full needs a `platforms` entry
+    // keyed for this machine's target. Reading it directly (rather than
+    // letting `tauri-plugin-updater` reject it before comparing versions)
+    // means a feed with no Full package is reported as exactly that, not as
+    // an internet failure — the plugin's deserializer refuses a Portable-only
+    // manifest outright.
+    let endpoint = resolve_endpoint(&app).map_err(UpdateCheckError::other)?;
+    let client = update_client().map_err(UpdateCheckError::other)?;
+    let manifest = openpal_core::update::fetch_manifest(&client, &endpoint)
+        .await
+        .map_err(|e| UpdateCheckError::other(friendly(e)))?;
+    let current = openpal_core::update::current_version();
+    let Some(update) = openpal_core::update::is_update_available(&current, &manifest) else {
+        return Ok(None);
+    };
+
+    if !state.paths.portable {
+        let target = openpal_core::update::full_target_key().ok_or_else(|| {
+            tracing::warn!(
+                "update check: no Full-SKU target for {}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
+            UpdateCheckError::no_package()
         })?;
-        Ok(update.map(|u| AvailableUpdate {
-            version: u.version.clone(),
-            notes: u.body.clone().unwrap_or_default(),
-            pub_date: u.date.map(|d| d.to_string()).unwrap_or_default(),
-        }))
+        if !openpal_core::update::has_full_package(&manifest, target) {
+            tracing::warn!(
+                "update check: feed {endpoint} has no usable platforms entry for {target} \
+                 (manifest version {})",
+                manifest.version
+            );
+            return Err(UpdateCheckError::no_package());
+        }
     }
+
+    Ok(Some(update.into()))
 }
 
 /// Download and install the update, then relaunch. Re-checks internally
@@ -5480,8 +5558,8 @@ async fn install_update_full(
         .check()
         .await
         .map_err(|e| {
-            tracing::warn!("update check failed: {e}");
-            CHECK_FAILED_MSG.to_string()
+            tracing::warn!("update install: re-check failed: {e}");
+            full_install_check_error(&e)
         })?
         .ok_or_else(|| NO_UPDATE_MSG.to_string())?;
 
@@ -7723,5 +7801,22 @@ usage: llama-server [options]\n\
         let mut huge = summary_with_params(Some(500_000_000_000));
         decorate_hf_summary(&mut huge, &hardware, false);
         assert_eq!(huge.fit, Some(FitLevel::TooBig));
+    }
+
+    #[test]
+    fn full_install_check_error_distinguishes_no_package_from_offline() {
+        use tauri_plugin_updater::Error as E;
+        assert_eq!(
+            full_install_check_error(&E::TargetNotFound("darwin-aarch64".into())),
+            NO_PACKAGE_MSG
+        );
+        assert_eq!(
+            full_install_check_error(&E::TargetsNotFound(vec!["darwin-aarch64".into()])),
+            NO_PACKAGE_MSG
+        );
+        assert_eq!(
+            full_install_check_error(&E::ReleaseNotFound),
+            CHECK_FAILED_MSG
+        );
     }
 }

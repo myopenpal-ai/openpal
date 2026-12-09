@@ -274,7 +274,9 @@ fn semver_core(v: &str) -> &str {
 /// `allow_legacy = false`, same `Signature::decode` of the stored text), so the
 /// gate only passes when the app would accept the artifact.
 fn verify_signature(path: &Path, signature: &str, pubkey_b64: &str) -> anyhow::Result<()> {
-    let pubkey = PublicKey::from_base64(pubkey_b64)
+    let line = crate::pubkey::minisign_line(pubkey_b64)
+        .map_err(|e| anyhow!("TAURI_SIGNING_PUBLIC_KEY is not a valid minisign public key: {e}"))?;
+    let pubkey = PublicKey::from_base64(&line)
         .map_err(|e| anyhow!("TAURI_SIGNING_PUBLIC_KEY is not a valid minisign public key: {e}"))?;
     let signature = Signature::decode(signature)
         .map_err(|e| anyhow!("the manifest's signature for this artifact is malformed: {e}"))?;

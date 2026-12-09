@@ -303,7 +303,10 @@
         "hint": "OpenPal {{version}}. Pour votre sécurité, OpenPal vérifie le flux de mises à jour après chaque lancement et bloque les versions présentant une faille critique publiée. Lorsqu'il est activé, il propose aussi les versions plus récentes après le lancement. Aucune autre donnée n'est envoyée.",
         "unavailableOnMobile": "Les mises à jour de cette application passent par le Play Store.",
         "checking": "Vérification…",
-        "checkNow": "Vérifier les mises à jour maintenant"
+        "checkNow": "Vérifier les mises à jour maintenant",
+        "errors": {
+          "noPackage": "Aucun paquet de mise à jour n'est encore disponible pour ce Mac. Réessayez plus tard."
+        }
       },
       "engineUpdates": {
         "label": "Mises à jour du moteur IA",

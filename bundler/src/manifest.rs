@@ -222,8 +222,19 @@ fn sign_portable_artifacts(
 /// is deliberately not required — it would force the signing keys onto every
 /// `bundler build`), signs it with the updater key, and derives each
 /// platform's download URL from the archive's *actual* file name, so the URL
-/// always resolves to the asset this command uploads. The `.dmg` is uploaded
-/// alongside (no `platforms` entry — the updater never installs from it).
+/// always resolves to the asset this command uploads.
+///
+/// The archive name carries the version and architecture
+/// (`OpenPal_0.7.1_aarch64.app.tar.gz` / `…_x64…`) because both macOS legs
+/// publish to the same GitHub Release: a shared `OpenPal.app.tar.gz` would be
+/// clobbered by the second machine and one architecture would download the
+/// other's build.
+///
+/// Two guards run before anything is written: the signature is checked
+/// against the pubkey compiled into `crates/app/tauri.conf.json` (a rotated
+/// secret silently mismatched with the app is the exact failure this used to
+/// ship), and the `signature` written to the manifest is Tauri's `.sig` blob,
+/// not the decoded minisign text Portable uses.
 ///
 /// Platform keys mirror `tauri-plugin-updater`'s `target()`: `{os}-{arch}`
 /// with `darwin`/`windows`/`linux` for the OS and `aarch64`/`x86_64`/… for
@@ -263,7 +274,8 @@ fn sign_full_platforms(
             macos_dir.display()
         )
     })?;
-    let archive = updater_archive(&app)?;
+    let arch = archive_arch();
+    let archive = updater_archive(&app, tag, arch)?;
     let file_name = archive
         .file_name()
         .and_then(|n| n.to_str())
@@ -271,7 +283,13 @@ fn sign_full_platforms(
         .to_string();
 
     println!("Signing {file_name}…");
-    let signature = sign(&archive)?;
+    let (signature_text, signature_blob) = sign_artifact(&archive)?;
+
+    // Fail before uploading if the compiled key does not verify this
+    // signature: a Full install would otherwise reject every artifact.
+    let config_pubkey = compiled_pubkey()?;
+    verify_archive_signature(&archive, &signature_text, &config_pubkey)?;
+
     let sha256 = sha256_hex(&archive)?;
 
     out.insert(
@@ -279,7 +297,9 @@ fn sign_full_platforms(
         serde_json::json!({
             "url": format!("https://github.com/{REPO}/releases/download/{tag}/{file_name}"),
             "sha256": sha256,
-            "signature": signature,
+            // tauri-plugin-updater BASE64-decodes this field and
+            // `Signature::decode`s the text, so it must be the .sig blob.
+            "signature": signature_blob,
         }),
     );
     assets.push(archive);
@@ -289,7 +309,7 @@ fn sign_full_platforms(
     // `platforms` entry (the updater replaces the `.app`, it doesn't run a
     // DMG installer).
     let dmg_dir = bundle_dir.join("dmg");
-    if let Some(dmg) = find_dmg(&dmg_dir) {
+    if let Some(dmg) = find_dmg_for_arch(&dmg_dir, arch) {
         println!("Uploading installer {}", dmg.display());
         assets.push(dmg);
     } else {
@@ -300,6 +320,61 @@ fn sign_full_platforms(
     }
 
     Ok(out)
+}
+
+/// The pubkey compiled into the app, read from `tauri.conf.json`. Shared by
+/// the Full publish path so it can verify the signature it just produced.
+fn compiled_pubkey() -> anyhow::Result<String> {
+    let path = paths::repo_root().join("crates/app/tauri.conf.json");
+    let raw =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    value["plugins"]["updater"]["pubkey"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("{} has no plugins.updater.pubkey", path.display()))
+}
+
+/// Verify an archive signature against the compiled pubkey, using the same
+/// minisign crate (and strictness) the Portable verifier uses.
+fn verify_archive_signature(
+    archive: &Path,
+    signature_text: &str,
+    config_pubkey: &str,
+) -> anyhow::Result<()> {
+    let line = crate::pubkey::minisign_line(config_pubkey).context(
+        "the compiled plugins.updater.pubkey is not a usable minisign key \
+         (docs/RELEASING.md → key formats)",
+    )?;
+    let key = minisign_verify::PublicKey::from_base64(&line)
+        .context("the compiled updater pubkey is not a minisign public key")?;
+    let signature = minisign_verify::Signature::decode(signature_text)
+        .context("`tauri signer sign` produced an unparseable signature")?;
+    let bytes =
+        fs::read(archive).with_context(|| format!("failed to read {}", archive.display()))?;
+    key.verify(&bytes, &signature, false).with_context(|| {
+        format!(
+            "the compiled plugins.updater.pubkey does not match TAURI_SIGNING_PRIVATE_KEY — \
+             a Full install would reject {}; update tauri.conf.json in the same change as the \
+             signing key (docs/RELEASING.md)",
+            archive.display()
+        )
+    })
+}
+
+/// The arch token in Tauri's macOS archive names: `aarch64` / `x64`.
+fn archive_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        other => other,
+    }
+}
+
+/// `OpenPal_0.7.1_aarch64.app.tar.gz` — version + arch keep the two Full
+/// legs' assets distinct on one GitHub Release.
+fn archive_file_name(stem: &str, version: &str, arch: &str) -> String {
+    format!("{stem}_{version}_{arch}.app.tar.gz")
 }
 
 /// The tauri-plugin-updater `platforms` map key for a host OS + arch —
@@ -322,19 +397,24 @@ fn platform_key(os: &str, arch: &str) -> Option<String> {
     Some(format!("{os}-{arch}"))
 }
 
-/// The updater archive for a macOS `.app` — `<name>.app.tar.gz` next to the
-/// bundle, the exact name and layout `tauri-bundler`'s updater package uses
-/// (the `.app` at the tarball root). Created on demand from the *final*
-/// signed/notarized `.app` (Tauri's build-time archive would predate
-/// signing); an existing archive is reused as-is.
-fn updater_archive(app: &Path) -> anyhow::Result<PathBuf> {
-    let archive = PathBuf::from(format!("{}.tar.gz", app.display()));
-    if archive.exists() {
-        return Ok(archive);
-    }
+/// The updater archive for a macOS `.app` — `<stem>_<version>_<arch>.app.tar.gz`
+/// next to the bundle, with the `.app` at the tarball root (the layout
+/// `tauri-plugin-updater`'s extractor expects after stripping the first path
+/// component). Always rebuilt from the current signed/notarized `.app`:
+/// reusing a same-named archive could ship bytes that predate signing or a
+/// rebuild, and the name now carries the version + arch so re-runs and the
+/// two Full legs never collide.
+fn updater_archive(app: &Path, tag: &str, arch: &str) -> anyhow::Result<PathBuf> {
     let parent = app
         .parent()
         .with_context(|| format!("{} has no parent directory", app.display()))?;
+    let stem = app
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .with_context(|| format!("{} has no valid file stem", app.display()))?;
+    let version = tag.trim_start_matches('v');
+    let archive = parent.join(archive_file_name(stem, version, arch));
+
     let name = app
         .file_name()
         .and_then(|n| n.to_str())
@@ -363,12 +443,25 @@ fn find_app(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The `.dmg` installer in `dir` (the Full SKU's `dmg/` output), if any.
-fn find_dmg(dir: &Path) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
-        let path = entry.path();
-        (path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("dmg")).then_some(path)
-    })
+/// Prefer the `.dmg` whose name carries this build's arch (`aarch64` / `x64`),
+/// falling back to the first one. Both Full legs build into the same
+/// `dmg/` directory when a developer runs them back to back on one machine;
+/// uploading the wrong one would hand out an app the other arch can't run.
+fn find_dmg_for_arch(dir: &Path, arch: &str) -> Option<PathBuf> {
+    let dmgs: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("dmg"))
+        .collect();
+    dmgs.iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.contains(arch))
+        })
+        .cloned()
+        .or_else(|| dmgs.into_iter().next())
 }
 
 /// The zip (mac/win) or bare `.AppImage` (Linux) for `target` in `dir` — the
@@ -392,8 +485,18 @@ fn find_artifact(dir: &Path, target: &str) -> Option<PathBuf> {
 /// `.sig` file as one BASE64 line *wrapping* the 4-line minisign text, so the
 /// raw file is not the form `minisign_verify::Signature::decode` (used by
 /// `openpal_core::update_portable::verify_signature`, and mirrored in
-/// `smoke`) accepts — the decoded text is.
+/// `smoke`) accepts — the decoded text is. The Full SKU's `platforms` entry
+/// is the opposite: `tauri-plugin-updater` BASE64-decodes it, so that block
+/// gets [`sign_artifact`]'s raw blob instead. Both forms come from one
+/// signing run.
 pub(crate) fn sign(artifact: &Path) -> anyhow::Result<String> {
+    Ok(sign_artifact(artifact)?.0)
+}
+
+/// Sign `artifact` once and return both representations:
+/// `(decoded minisign text, raw .sig file blob)`. Portable/engine manifests
+/// and the smoke gate use the text; the Full `platforms` block uses the blob.
+fn sign_artifact(artifact: &Path) -> anyhow::Result<(String, String)> {
     let mut cmd = crate::node::node_cli("npx");
     cmd.args(["--no-install", "tauri", "signer", "sign"])
         .arg(artifact);
@@ -407,7 +510,8 @@ pub(crate) fn sign(artifact: &Path) -> anyhow::Result<String> {
     let sig_path = PathBuf::from(format!("{}.sig", artifact.display()));
     let blob = fs::read_to_string(&sig_path)
         .with_context(|| format!("expected a signature file at {}", sig_path.display()))?;
-    decode_sig_blob(&blob).with_context(|| format!("…from {}", sig_path.display()))
+    let text = decode_sig_blob(&blob).with_context(|| format!("…from {}", sig_path.display()))?;
+    Ok((text, blob.trim().to_string()))
 }
 
 /// BASE64-decode a `tauri signer sign` `.sig` file back into the 4-line
@@ -604,6 +708,19 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
         assert!(minisign_verify::Signature::decode(&decoded).is_ok());
         assert!(minisign_verify::Signature::decode(&blob).is_err());
 
+        // The Full SKU's `platforms.signature` is the opposite: the plugin
+        // BASE64-decodes it and then decodes the text, so the blob is the
+        // only spelling that works there. This pins the two formats apart.
+        let round_tripped = base64::engine::general_purpose::STANDARD
+            .decode(&blob)
+            .map(String::from_utf8)
+            .unwrap()
+            .unwrap();
+        assert!(minisign_verify::Signature::decode(&round_tripped).is_ok());
+        assert!(base64::engine::general_purpose::STANDARD
+            .decode(SIG_TEXT)
+            .is_err());
+
         assert!(decode_sig_blob("not base64!!").is_err());
         assert!(decode_sig_blob("").is_err());
     }
@@ -690,12 +807,15 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
             tmp.path().join("macos").join("OpenPal.app")
         );
         assert_eq!(
-            find_dmg(&tmp.path().join("dmg")).unwrap(),
+            find_dmg_for_arch(&tmp.path().join("dmg"), "aarch64").unwrap(),
             tmp.path().join("dmg").join("OpenPal_0.2.0_aarch64.dmg")
         );
         // A docker-compose.yaml or README in the dir is not a bundle.
         assert_eq!(find_app(&tmp.path().join("dmg")), None);
-        assert_eq!(find_dmg(&tmp.path().join("macos")), None);
+        assert_eq!(
+            find_dmg_for_arch(&tmp.path().join("macos"), "aarch64"),
+            None
+        );
         // Missing directories yield None (a `--full-dir` pointing elsewhere
         // fails with a helpful error from the caller, never a panic).
         assert_eq!(find_app(&tmp.path().join("nope")), None);
@@ -705,25 +825,26 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
     fn updater_archive_tars_the_app_at_the_archive_root() {
         // Shipped `.app` tarballs carry the bundle at the root with all its
         // files inside — the layout `tauri-plugin-updater`'s extractor
-        // expects after stripping the first path component, and the name must
-        // be `<name>.app.tar.gz` (the platform download URL derives from it).
+        // expects after stripping the first path component. The name carries
+        // the version + arch so the two Full legs don't clobber each other.
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("OpenPal.app");
         fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         fs::write(app.join("Contents/Info.plist"), b"<?xml version='1.0'?>").unwrap();
         fs::write(app.join("Contents/MacOS/openpal"), b"#!/bin/sh\n").unwrap();
 
-        let archive = updater_archive(&app).unwrap();
+        let archive = updater_archive(&app, "v0.7.1", "aarch64").unwrap();
         assert_eq!(
             archive,
-            tmp.path().join("OpenPal.app.tar.gz"),
+            tmp.path().join("OpenPal_0.7.1_aarch64.app.tar.gz"),
             "the archive name is what the manifest URL is derived from"
         );
         assert!(archive.is_file());
 
-        // Second call reuses the archive rather than rewriting it, and the
-        // layout matches the webview-side expectation.
-        let again = updater_archive(&app).unwrap();
+        // A second call rebuilds the archive (signed/notarized bytes must
+        // never be replaced by a stale pre-signing copy) and the layout still
+        // matches the plugin's extractor.
+        let again = updater_archive(&app, "v0.7.1", "aarch64").unwrap();
         assert_eq!(again, archive);
         let listing = Command::new("tar")
             .args(["-tzf"])
@@ -739,6 +860,44 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
         assert!(
             entries.contains("OpenPal.app/Contents/MacOS/openpal"),
             "tar must contain the executables: {entries}"
+        );
+    }
+
+    #[test]
+    fn archive_names_are_distinct_per_arch_and_version() {
+        assert_eq!(
+            archive_file_name("OpenPal", "0.7.1", "aarch64"),
+            "OpenPal_0.7.1_aarch64.app.tar.gz"
+        );
+        assert_eq!(
+            archive_file_name("OpenPal", "0.7.1", "x64"),
+            "OpenPal_0.7.1_x64.app.tar.gz"
+        );
+        assert_ne!(
+            archive_file_name("OpenPal", "0.7.1", "aarch64"),
+            archive_file_name("OpenPal", "0.7.1", "x64"),
+            "the two macOS legs publish to the same release and must not share an asset name"
+        );
+        assert_ne!(
+            archive_file_name("OpenPal", "0.7.1", "aarch64"),
+            archive_file_name("OpenPal", "0.7.2", "aarch64"),
+            "a re-cut must not reuse a previous version's asset name"
+        );
+    }
+
+    #[test]
+    fn find_dmg_for_arch_prefers_the_matching_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("OpenPal_0.7.1_aarch64.dmg"), b"").unwrap();
+        fs::write(tmp.path().join("OpenPal_0.7.1_x64.dmg"), b"").unwrap();
+
+        assert_eq!(
+            find_dmg_for_arch(tmp.path(), "aarch64").unwrap(),
+            tmp.path().join("OpenPal_0.7.1_aarch64.dmg")
+        );
+        assert_eq!(
+            find_dmg_for_arch(tmp.path(), "x64").unwrap(),
+            tmp.path().join("OpenPal_0.7.1_x64.dmg")
         );
     }
 }

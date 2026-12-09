@@ -69,9 +69,16 @@ pub struct Manifest {
     pub blocked_versions: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One Full-SKU entry in `Manifest::platforms`. Fields are `serde(default)`
+/// rather than required so a single malformed Full entry cannot make the
+/// whole manifest unparseable for the Portable SKU (which shares this file).
+/// [`has_full_package`] is what validates an entry before the Full SKU
+/// offers it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlatformEntry {
+    #[serde(default)]
     pub signature: String,
+    #[serde(default)]
     pub url: String,
 }
 
@@ -188,6 +195,43 @@ fn map_platform(os: &str, arch: &str) -> Option<&'static str> {
         ("linux", "aarch64") => Some("ubuntu-vulkan-arm64"),
         _ => None,
     }
+}
+
+/// This machine's key into `Manifest::platforms`, matching
+/// `tauri-plugin-updater`'s own `target()` (`darwin-aarch64`, `linux-x86_64`,
+/// …). Mirrored by hand here because the app reads the raw manifest itself
+/// (the plugin is only used to download/install), and by
+/// `bundler/src/manifest.rs::platform_key` when it writes the entries. `None`
+/// on an unmapped OS/ARCH pair rather than guessing, so an unsupported host
+/// reports "no package for this Mac" instead of picking the wrong artifact.
+pub fn full_target_key() -> Option<&'static str> {
+    map_full_platform(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn map_full_platform(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("darwin-aarch64"),
+        ("macos", "x86_64") => Some("darwin-x86_64"),
+        ("windows", "x86") => Some("windows-i686"),
+        ("windows", "x86_64") => Some("windows-x86_64"),
+        ("windows", "aarch64") => Some("windows-aarch64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        ("linux", "riscv64") => Some("linux-riscv64"),
+        _ => None,
+    }
+}
+
+/// Whether `manifest` advertises a usable Full-SKU artifact for `target`:
+/// a `platforms` entry with both a download URL and a signature. A manifest
+/// with no `platforms` block at all (the v0.7.0 feed, Portable-only) returns
+/// false — the exact shape that used to reach `tauri-plugin-updater` and be
+/// misreported as an internet failure.
+pub fn has_full_package(manifest: &Manifest, target: &str) -> bool {
+    manifest
+        .platforms
+        .get(target)
+        .is_some_and(|entry| !entry.url.is_empty() && !entry.signature.is_empty())
 }
 
 #[cfg(test)]
@@ -386,5 +430,80 @@ mod tests {
     fn map_platform_is_none_for_an_unshipped_combination() {
         assert_eq!(map_platform("windows", "aarch64"), None);
         assert_eq!(map_platform("freebsd", "x86_64"), None);
+    }
+
+    // -- Full-SKU platforms -------------------------------------------------
+
+    #[test]
+    fn full_target_key_mirrors_tauri_plugin_updater_target() {
+        assert_eq!(
+            map_full_platform("macos", "aarch64"),
+            Some("darwin-aarch64")
+        );
+        assert_eq!(map_full_platform("macos", "x86_64"), Some("darwin-x86_64"));
+        assert_eq!(
+            map_full_platform("windows", "x86_64"),
+            Some("windows-x86_64")
+        );
+        assert_eq!(map_full_platform("linux", "x86_64"), Some("linux-x86_64"));
+        assert_eq!(map_full_platform("linux", "aarch64"), Some("linux-aarch64"));
+        assert_eq!(map_full_platform("android", "aarch64"), None);
+        assert_eq!(map_full_platform("macos", "wasm32"), None);
+    }
+
+    #[test]
+    fn portable_only_manifest_has_no_full_package() {
+        // The exact v0.7.0 feed shape that tauri-plugin-updater rejected
+        // before comparing versions: version + portable, no platforms.
+        let raw = r#"{
+            "version": "9.9.9",
+            "notes": "",
+            "pubDate": "2026-12-04T23:19:14Z",
+            "portable": {
+                "macos-arm64": {
+                    "url": "https://example.test/OpenPal-portable-macos-arm64.zip",
+                    "sha256": "deadbeef",
+                    "signature": "untrusted comment: signature\nAAA\n"
+                }
+            }
+        }"#;
+        let manifest: Manifest = serde_json::from_str(raw).expect("portable-only manifest parses");
+        assert!(manifest.platforms.is_empty());
+        assert!(!has_full_package(&manifest, "darwin-aarch64"));
+        assert!(!has_full_package(&manifest, "darwin-x86_64"));
+    }
+
+    #[test]
+    fn full_manifest_has_a_package_for_each_macos_target() {
+        let raw = r#"{
+            "version": "9.9.9",
+            "platforms": {
+                "darwin-aarch64": {
+                    "url": "https://example.test/OpenPal_9.9.9_aarch64.app.tar.gz",
+                    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZQo="
+                },
+                "darwin-x86_64": {
+                    "url": "https://example.test/OpenPal_9.9.9_x64.app.tar.gz",
+                    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZQo="
+                }
+            }
+        }"#;
+        let manifest: Manifest = serde_json::from_str(raw).expect("full manifest parses");
+        assert!(has_full_package(&manifest, "darwin-aarch64"));
+        assert!(has_full_package(&manifest, "darwin-x86_64"));
+        assert!(!has_full_package(&manifest, "linux-x86_64"));
+    }
+
+    #[test]
+    fn malformed_full_entry_does_not_break_manifest_parse() {
+        // A missing signature on one platforms entry must not make the whole
+        // manifest unparseable: the Portable SKU reads the same file, and a
+        // Full-only mistake must not break Portable update checks.
+        let raw = r#"{
+            "version": "9.9.9",
+            "platforms": { "darwin-aarch64": { "url": "https://example.test/x.app.tar.gz" } }
+        }"#;
+        let manifest: Manifest = serde_json::from_str(raw).expect("manifest still parses");
+        assert!(!has_full_package(&manifest, "darwin-aarch64"));
     }
 }
