@@ -93,6 +93,12 @@ export const SETTINGS_SEARCH_ENTRIES = [
     label: "settingsSheet.generationStats.label",
     hint: "settingsSheet.generationStats.hint",
   },
+  { section: "chat", label: "settingsSheet.writingTools.title" },
+  {
+    section: "chat",
+    label: "settingsSheet.writingTools.label",
+    hint: "settingsSheet.writingTools.hint",
+  },
   { section: "chat", label: "settingsSheet.triage.summary", hint: "settingsSheet.triage.hint" },
   {
     section: "chat",

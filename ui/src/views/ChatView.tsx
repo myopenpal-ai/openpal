@@ -28,7 +28,9 @@ import {
 } from "../components/InjectionNotices";
 import { useComposerGlide } from "../components/useComposerGlide";
 import { useDialogFocus } from "../components/useDialogFocus";
+import { composerState, useModelStatusHint } from "../components/useModelStatusHint";
 import { useStickToBottom } from "../components/useStickToBottom";
+import { useTypingModelPreload } from "../components/useTypingModelPreload";
 import ProgressBar from "../components/ProgressBar";
 import { api } from "../lib/api";
 import { copyText } from "../lib/clipboard";
@@ -60,7 +62,6 @@ import {
   type ChatMessage,
   type ChatStep,
   type Citation,
-  type EngineStatus,
   type ForkOrigin,
   type ModelInfo,
   type ParentalStatus,
@@ -2048,22 +2049,6 @@ function EngineGateBanner() {
   );
 }
 
-type ComposerState = "cloud" | "running" | "startingSlow" | "startingNormal" | "stopped";
-
-/** Collapses the cloud/running/starting(-slow)/stopped branching used by both
- * the placeholder and the hint below the input, so the two can't drift out
- * of sync with each other. */
-function composerState(
-  cloudMode: boolean,
-  engineType: EngineStatus["type"],
-  diskSlow: boolean,
-): ComposerState {
-  if (cloudMode) return "cloud";
-  if (engineType === "running") return "running";
-  if (engineType === "starting") return diskSlow ? "startingSlow" : "startingNormal";
-  return "stopped";
-}
-
 /** Quick model switch, next to Send — lists only downloaded models with a
  * hardware-estimated speed, color-coded fast/medium/slow. Absent entirely
  * when nothing is downloaded yet (nothing to switch to). */
@@ -2467,12 +2452,12 @@ function Composer({ locked }: { locked: boolean }) {
   const webSearchUsable = webSearchReady && !cloudMode && !isAndroid;
   const webSearchOn = webSearchUsable && webSearch;
 
-  // The Message improver: gated by the `writing-tools` plugin, same as
-  // Translate/Correct (unlike web search/agent tools, no cloud/Android
-  // restriction — `enhance_prompt` runs through the same `chat_stream`-shaped
-  // path those already use everywhere, including Android's RemoteBackend and
-  // the cloud backend).
-  const improverOn = writingToolsAvailable(plugins);
+  // The Message improver: part of Writing Tools, so it shares Settings →
+  // Chat's "Writing tools" switch with Translate/Correct (unlike web
+  // search/agent tools, no cloud/Android restriction — `enhance_prompt` runs
+  // through the same `chat_stream`-shaped path those already use everywhere,
+  // including Android's RemoteBackend and the cloud backend).
+  const improverOn = writingToolsAvailable(settings);
 
   // Same shape as web search: shown once agent mode is enabled in Settings,
   // usable only once a workspace folder is also configured there, off for a
@@ -2556,14 +2541,7 @@ function Composer({ locked }: { locked: boolean }) {
   // Replaces the old static "Private by design" note — surfaces the same
   // loading state the placeholder describes, but as a persistent line that
   // doesn't disappear once the user starts typing.
-  const hint =
-    state === "startingSlow"
-      ? t("chatView.composer.startingSlow")
-      : state === "startingNormal"
-        ? t("chatView.composer.startingNormal")
-        : state === "stopped"
-          ? t("chatView.composer.hintStopped")
-          : null;
+  const hint = useModelStatusHint();
 
   // Read a pasted/clipboard image into a data: URI attachment, in the webview
   // (small, user-chosen, and the bytes are needed for the thumbnail anyway).
@@ -2776,58 +2754,9 @@ function Composer({ locked }: { locked: boolean }) {
     void send(text, atts);
   };
 
-  // Typing is a strong "about to chat" signal: while the smart load/unload
-  // feature is on, it counts as activity (pausing the idle-unload countdown —
-  // see EngineManager::touch_activity) and, if the model's asleep, starts
-  // waking it up now instead of waiting for Send, so the first reply feels
-  // faster. Reads fresh store state on every keystroke rather than closing
-  // over subscribed values, so a setting flipped mid-type takes effect at
-  // once without needing to list every field as an effect dependency.
-  // Throttled so a fast typist doesn't spam the backend.
-  //
-  // `suppressPreloadRef` — not "have I already preloaded this burst" (that's
-  // already covered: once `useModel` kicks in, `engine.type` flips away from
-  // "stopped" to "starting", so the condition below stops matching on its
-  // own) — instead remembers "the user just explicitly unloaded the model
-  // mid-burst, so don't undo that by reloading it on the next keystroke".
-  // It consumes (and clears) the store's `userStoppedModel` flag the first
-  // time it observes it, and itself resets once the draft empties — a later,
-  // fresh burst of typing preloads normally again. The flag only suppresses
-  // when the draft was already non-empty on the previous run: an unload made
-  // with an empty composer happened before this burst started, so the first
-  // keystroke of the new draft preloads as usual.
-  const typingTouchRef = useRef(0);
-  const suppressPreloadRef = useRef(false);
-  const draftWasEmptyRef = useRef(true);
-  useEffect(() => {
-    const draftWasEmpty = draftWasEmptyRef.current;
-    draftWasEmptyRef.current = draft.trim() === "";
-    if (draft.trim() === "") {
-      suppressPreloadRef.current = false;
-      return;
-    }
-    const s = useStore.getState();
-    if (!(s.settings?.autoUnloadEnabled ?? true) || activeChatBackend(s.settings, s.account) === "cloud")
-      return;
-
-    const now = Date.now();
-    if (s.engine.type === "running" && now - typingTouchRef.current > 5_000) {
-      typingTouchRef.current = now;
-      void s.snoozeAutoUnload();
-    }
-
-    if (s.userStoppedModel) {
-      if (!draftWasEmpty) suppressPreloadRef.current = true;
-      useStore.setState({ userStoppedModel: false });
-    }
-
-    if (s.engine.type === "stopped" && !s.engineBusy && !suppressPreloadRef.current) {
-      const selected = s.settings?.selectedModelId;
-      const installed =
-        !!selected && s.models.find((m) => m.spec.id === selected)?.status.type === "installed";
-      if (installed) void s.useModel(selected as string);
-    }
-  }, [draft]);
+  // Typing is a strong "about to chat" signal — see the hook for the full
+  // smart load/unload reasoning.
+  useTypingModelPreload(draft);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -3031,7 +2960,7 @@ function Composer({ locked }: { locked: boolean }) {
           {improverOn && (
             <button
               type="button"
-              className={`composer-tool${improving ? " is-improving" : ""}`}
+              className={`composer-tool composer-tool-improve${improving ? " is-improving" : ""}`}
               onClick={() => void improve()}
               disabled={blocker !== null}
               aria-label={

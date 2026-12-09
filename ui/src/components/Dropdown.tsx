@@ -63,8 +63,15 @@ export function useCloseOnOutside<T extends HTMLElement>(
  * and that scroll event lands just after the panel mounts — closing it in the
  * same breath it opened. Waiting a frame lets the opening scroll settle
  * before the listener starts acting on scrolls.
+ *
+ * `ignoreRef` exempts a scrollable region inside the panel itself (a picker's
+ * long list): scrolling it must not count as the anchor moving away.
  */
-export function useCloseOnScroll(open: boolean, onClose: () => void): void {
+export function useCloseOnScroll(
+  open: boolean,
+  onClose: () => void,
+  ignoreRef?: React.RefObject<HTMLElement | null>,
+): void {
   // Held in a ref rather than an effect dependency: callers rebuild their
   // `close` on every render, and re-running the effect would re-arm the
   // listener each time, which is exactly what this is trying to avoid.
@@ -77,8 +84,17 @@ export function useCloseOnScroll(open: boolean, onClose: () => void): void {
     const frame = requestAnimationFrame(() => {
       armed = true;
     });
-    const onScroll = () => {
-      if (armed) onCloseRef.current();
+    const onScroll = (event: Event) => {
+      if (!armed) return;
+      const target = event.target;
+      if (
+        ignoreRef?.current &&
+        target instanceof Node &&
+        ignoreRef.current.contains(target)
+      ) {
+        return;
+      }
+      onCloseRef.current();
     };
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onScroll);
@@ -87,5 +103,5 @@ export function useCloseOnScroll(open: boolean, onClose: () => void): void {
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onScroll);
     };
-  }, [open]);
+  }, [open, ignoreRef]);
 }

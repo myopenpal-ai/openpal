@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import "../i18n";
 import WritingToolsScreen from "./WritingToolsScreen";
 import { resetAlertTracking, useStore } from "../state/store";
-import type { ChatEvent } from "../lib/types";
+import type { ChatEvent, ModelInfo, Settings } from "../lib/types";
 
 const { correctStream, translateStream, stopGeneration, copyText, saveWritingToolResult, pickAttachments } =
   vi.hoisted(() => ({
@@ -19,6 +19,13 @@ const { correctStream, translateStream, stopGeneration, copyText, saveWritingToo
 vi.mock("../lib/api", () => ({
   api: { correctStream, translateStream, stopGeneration, copyText, saveWritingToolResult, pickAttachments },
 }));
+
+/** Open the target-language picker and choose a language by name — the
+ * app-styled replacement for the old native `<select>`. */
+async function pickTarget(user: ReturnType<typeof userEvent.setup>, name = "French") {
+  await user.click(screen.getByRole("button", { name: "Translate into" }));
+  await user.click(screen.getByRole("option", { name }));
+}
 
 /** Stand-in for a chat reply already using the model: a request at the head
  * of the store's queue that ends when `finish` is called. */
@@ -268,6 +275,25 @@ describe("Correct mode — working indicator and Stop", () => {
 });
 
 describe("Translate mode", () => {
+  it("keeps Run disabled until a target language is chosen, and offers Detect only as a source", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="translate" />);
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    expect(screen.getByRole("button", { name: "Translate" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Translate from" }));
+    expect(screen.getByRole("option", { name: "Detect language" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Translate into" }));
+    expect(
+      screen.queryByRole("option", { name: "Detect language" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "French" }));
+
+    expect(screen.getByRole("button", { name: "Translate" })).toBeEnabled();
+  });
+
   it("streams the translation progressively with a working indicator", async () => {
     let release!: () => void;
     translateStream.mockImplementation(
@@ -286,7 +312,7 @@ describe("Translate mode", () => {
     const user = userEvent.setup();
     render(<WritingToolsScreen mode="translate" />);
     await user.type(screen.getByLabelText("Your text"), "hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
 
     expect(await screen.findByText("Translating…")).toBeInTheDocument();
@@ -314,7 +340,7 @@ describe("Translate mode", () => {
     const user = userEvent.setup();
     render(<WritingToolsScreen mode="translate" />);
     await user.type(screen.getByLabelText("Your text"), "hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
     await screen.findByDisplayValue("Bonjour");
 
@@ -348,7 +374,7 @@ describe("Translate mode", () => {
     render(<WritingToolsScreen mode="translate" />);
     await user.click(screen.getByRole("button", { name: "Upload a document" }));
     await screen.findByDisplayValue("hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
     await screen.findByDisplayValue("Bonjour");
 
@@ -370,5 +396,62 @@ describe("Correct mode — page title", () => {
     render(<WritingToolsScreen mode="correct" />);
     const heading = screen.getByRole("heading", { name: "Correct" });
     expect(heading.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+  });
+});
+
+describe("model status and typing preload, matching New chat", () => {
+  const installed = {
+    spec: { id: "m", name: "Model M" },
+    status: { type: "installed", data: { path: "/models/m.gguf", sizeBytes: 1 } },
+  } as unknown as ModelInfo;
+  const useModel = vi.fn(async () => {});
+
+  beforeEach(() => {
+    useModel.mockClear();
+    useStore.setState({
+      engine: { type: "stopped" },
+      engineBusy: false,
+      userStoppedModel: false,
+      models: [installed],
+      settings: {
+        autoUnloadEnabled: true,
+        chatBackend: "local",
+        selectedModelId: "m",
+        writingToolsEnabled: true,
+      } as unknown as Settings,
+      useModel,
+    });
+  });
+
+  it("shows New chat's status phrase instead of the local-first note", () => {
+    render(<WritingToolsScreen mode="translate" />);
+    expect(screen.getByText("Pick a model to get started")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing you type here leaves your Mac.")).not.toBeInTheDocument();
+  });
+
+  it("shows the warming-up phrase while the model starts", () => {
+    useStore.setState({
+      engine: { type: "starting", data: { modelId: "m", progressPercent: null } },
+    });
+    render(<WritingToolsScreen mode="translate" />);
+    expect(screen.getByText("Warming up, just a moment…")).toBeInTheDocument();
+  });
+
+  it("loads the selected model when the user starts typing in Translate", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="translate" />);
+
+    await user.type(screen.getByLabelText("Your text"), "hello");
+
+    expect(useModel).toHaveBeenCalledWith("m");
+  });
+
+  it("loads the selected model when the user starts typing in Correct", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="correct" />);
+
+    await user.type(screen.getByLabelText("Your text"), "hello");
+
+    expect(useModel).toHaveBeenCalledWith("m");
   });
 });

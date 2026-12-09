@@ -9,7 +9,6 @@ import type {
   Conversation,
   EngineStatus,
   ModelInfo,
-  PluginInfo,
   Settings,
 } from "../lib/types";
 import { DEFAULT_SAMPLING } from "../lib/types";
@@ -307,14 +306,8 @@ describe("the composer's Message improver while a reply is running", () => {
     resetAlertTracking();
     useStore.setState({
       modelRequests: [],
-      plugins: [
-        {
-          id: "writing-tools",
-          capabilities: ["writing-tools"],
-          enabled: true,
-          setup: { type: "ready" },
-        } as unknown as PluginInfo,
-      ],
+      settings: { writingToolsEnabled: true } as Settings,
+      plugins: [],
       // The real queue, not the stand-in the other tests use.
       cancelModelRequest: useStore.getInitialState().cancelModelRequest,
     });

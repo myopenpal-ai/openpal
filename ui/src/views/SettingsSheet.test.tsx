@@ -224,6 +224,35 @@ describe("Chat settings: your name", () => {
   });
 });
 
+describe("Chat settings: writing tools", () => {
+  beforeEach(() => {
+    saveSettings.mockClear();
+  });
+
+  it("is on by default and saves the switch", async () => {
+    useStore.setState({ settings: {} as Settings, plugins: [], saveSettings });
+    render(<SettingsSheet section="chat" />);
+
+    const toggle = screen.getByRole("checkbox", { name: "Show writing tools" });
+    expect(toggle).toBeChecked();
+
+    await userEvent.click(toggle);
+
+    expect(saveSettings).toHaveBeenCalledWith({ writingToolsEnabled: false });
+  });
+
+  it("shows an existing off choice as off", () => {
+    useStore.setState({
+      settings: { writingToolsEnabled: false } as Settings,
+      plugins: [],
+      saveSettings,
+    });
+    render(<SettingsSheet section="chat" />);
+
+    expect(screen.getByRole("checkbox", { name: "Show writing tools" })).not.toBeChecked();
+  });
+});
+
 describe("General settings: appearance", () => {
   beforeEach(() => {
     saveSettings.mockClear();

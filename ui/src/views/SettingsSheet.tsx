@@ -189,6 +189,9 @@ function ChatSettings({ drafts, setDrafts }: DraftProps) {
   const showThinking = settings?.showThinking ?? true;
   // Defaults to off; older settings files have no value.
   const showGenerationStats = settings?.showGenerationStats ?? false;
+  // Writing Tools are built in and on by default; only an older settings row
+  // saved before the field existed — or the user turning it off — reads false.
+  const writingToolsEnabled = settings?.writingToolsEnabled ?? true;
   const nameId = useId();
   const nameHintId = useId();
 
@@ -257,6 +260,26 @@ function ChatSettings({ drafts, setDrafts }: DraftProps) {
           </span>
         </label>
       </div>
+
+      <SettingsGroup title={t("settingsSheet.writingTools.title")}>
+        <div className="settings-field">
+          <span className="settings-label">{t("settingsSheet.writingTools.label")}</span>
+          <span className="settings-hint">{t("settingsSheet.writingTools.hint")}</span>
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              aria-label={t("settingsSheet.writingTools.label")}
+              checked={writingToolsEnabled}
+              onChange={(e) =>
+                void saveSettings({ writingToolsEnabled: e.target.checked })
+              }
+            />
+            <span>
+              {t(writingToolsEnabled ? "settingsSheet.toggle.on" : "settingsSheet.toggle.off")}
+            </span>
+          </label>
+        </div>
+      </SettingsGroup>
 
       <TriageSection />
 

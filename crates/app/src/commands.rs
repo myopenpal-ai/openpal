@@ -3128,8 +3128,8 @@ pub async fn correct_stream(
 }
 
 /// Rewrite the composer draft so the model understands it better (the
-/// "Improve my message" action, part of the `writing-tools` plugin
-/// alongside Translate/Correct). Non-streaming on purpose: the result is
+/// "Improve my message" action, built into Writing Tools alongside
+/// Translate/Correct). Non-streaming on purpose: the result is
 /// cleaned once in `prompt_enhancer::clean_enhanced` and either replaces the
 /// draft atomically or is kept out entirely — the composer never shows a
 /// half-written rewrite. The standalone Improve screen uses
@@ -3137,10 +3137,9 @@ pub async fn correct_stream(
 /// live token preview safe; see `docs/design/PROMPT_ENHANCER.md` decision 4.
 /// Validates input before any parental check (same
 /// rule as `translate_stream`); like `translate_stream`/`correct_stream`,
-/// deliberately not gated by `PluginManager::capability_enabled` here — this
-/// is a net-new command with no other call site, so the UI's own
-/// `writing-tools`-capability check is trusted (see `plugins/writing-tools/
-/// README.md`). Whether it counts toward the daily message cap depends on
+/// deliberately not gated in Rust — this is a net-new command with no other
+/// call site, so the UI's own Settings → Chat "Writing tools" check
+/// (`writingToolsAvailable`) is trusted. Whether it counts toward the daily message cap depends on
 /// whether parental controls are even on: refused-but-uncounted when they
 /// are off (the common case — no double-charge against a cap nobody set),
 /// counted like every other generation when they are on (so a capped child

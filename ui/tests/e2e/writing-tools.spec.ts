@@ -3,24 +3,9 @@ import { freshInstallResponses } from "./support/fixtures";
 import { persistSettings } from "./support/persistedSettings";
 import { mockTauriIpc } from "./support/tauriMock";
 
-// Writing Tools only appears with a plugin that advertises the capability —
-// the same fixture theme.spec.ts uses for the Translate screen.
-const WRITING_TOOLS_PLUGIN = {
-  id: "writing-tools",
-  name: "Writing tools",
-  description: "",
-  version: "1.0.0",
-  author: "",
-  capabilities: ["writing-tools"],
-  enabled: true,
-  setup: { type: "ready" },
-  service: { type: "notApplicable" },
-  hasChat: false,
-  experimental: false,
-};
-
-/** An onboarded install with the Writing Tools plugin, optionally remembering
- * `update_settings` so a reload behaves like a relaunch. */
+/** An onboarded install with Writing Tools on (the shipped default),
+ * optionally remembering `update_settings` so a reload behaves like a
+ * relaunch. */
 async function boot(page: Page, { persist = false } = {}) {
   const base = freshInstallResponses();
   await mockTauriIpc(page, {
@@ -28,12 +13,93 @@ async function boot(page: Page, { persist = false } = {}) {
     get_settings: { ...(base.get_settings as object), onboardingCompleted: true, userName: "Ada" },
     update_settings: null,
     "plugin:app|version": "0.1.0",
-    list_plugins: [WRITING_TOOLS_PLUGIN],
   } as Record<string, unknown>);
   if (persist) await persistSettings(page);
   await page.goto("/");
   await expect(page.getByRole("button", { name: "More", exact: true })).toBeVisible();
 }
+
+test("Writing tools are on by default, and the Settings switch hides and restores every surface", async ({
+  page,
+}) => {
+  await boot(page);
+  for (const name of ["Improve a message", "Translate", "Correct"]) {
+    await expect(page.getByRole("button", { name })).toBeVisible();
+  }
+  await expect(page.locator(".composer-tool-improve")).toBeVisible();
+
+  // Open Translate, then turn the switch off from Settings → Chat.
+  await page.getByRole("button", { name: "Translate" }).click();
+  await expect(page.getByRole("heading", { name: "Translate" })).toBeVisible();
+
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "More" })
+    .getByRole("button", { name: "Chat" })
+    .click();
+  const toggle = page.getByRole("checkbox", { name: "Show writing tools" });
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await page.getByRole("button", { name: "Done" }).click();
+
+  // Every surface is gone, and the open Translate screen landed back on Chat.
+  await expect(page.getByRole("heading", { name: "Translate" })).toHaveCount(0);
+  for (const name of ["Improve a message", "Translate", "Correct"]) {
+    await expect(page.getByRole("button", { name })).toHaveCount(0);
+  }
+  await expect(page.locator(".composer-tool-improve")).toHaveCount(0);
+
+  // Turning it back on restores them without a restart.
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "More" })
+    .getByRole("button", { name: "Chat" })
+    .click();
+  await page.getByRole("checkbox", { name: "Show writing tools" }).check();
+  await page.getByRole("button", { name: "Done" }).click();
+
+  for (const name of ["Improve a message", "Translate", "Correct"]) {
+    await expect(page.getByRole("button", { name })).toBeVisible();
+  }
+});
+
+test("New chat and the Writing Tools quick actions share one button shape", async ({
+  page,
+}) => {
+  await boot(page);
+  const shape = (name: string) =>
+    page.getByRole("button", { name }).evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        radius: style.borderRadius,
+        border: style.borderTopWidth,
+        padding: style.padding,
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+      };
+    });
+
+  const newChat = await shape("New chat");
+  for (const name of ["Improve a message", "Translate", "Correct"]) {
+    expect(await shape(name), name).toEqual(newChat);
+  }
+
+  // New chat stays the visually primary one: accent-coloured text, a tinted
+  // face, and a shadow its siblings don't carry.
+  const primary = await page
+    .getByRole("button", { name: "New chat" })
+    .evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { color: style.color, shadow: style.boxShadow };
+    });
+  const quick = await page
+    .getByRole("button", { name: "Translate" })
+    .evaluate((el) => getComputedStyle(el).color);
+  expect(primary.color).not.toBe(quick);
+  expect(primary.shadow).not.toBe("none");
+});
 
 test("Improve takes exactly one tone and remembers Custom instructions across a relaunch", async ({
   page,

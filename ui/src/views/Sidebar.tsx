@@ -316,10 +316,10 @@ export default function Sidebar() {
   // Browse only appears once the hf-browser plugin is enabled (see
   // modelBrowserAvailable) — invisible by default, an opt-in power-user surface.
   const browseAvailable = useStore((s) => moreDialogPageAvailable("discover", s));
-  // Writing Tools only appears once a plugin advertising that capability is
-  // enabled (see writingToolsAvailable) — same opt-in shape as Browse. Gates
-  // Translate/Correct below and the standalone "Improve a message" entry.
-  const writingToolsOn = useStore((s) => writingToolsAvailable(s.plugins));
+  // Writing Tools are built in and on by default; Settings → Chat's
+  // "Writing tools" switch is the one thing that hides them. Gates the
+  // Improve row and the Translate/Correct row below.
+  const writingToolsOn = useStore((s) => writingToolsAvailable(s.settings));
   const account = useStore((s) => s.account);
 
   // Drag-to-resize on .sidebar-resize-handle below. `resizing` mirrors
@@ -567,8 +567,8 @@ export default function Sidebar() {
         <ChatIcon /> {t("sidebar.newChat")}
       </button>
 
-      {/* Improve is part of the Writing Tools plugin, same gate as Translate/
-          Correct below, but gets its own row, above them: a single
+      {/* Improve is part of Writing Tools, same Settings → Chat switch as
+          Translate/Correct below, but gets its own row, above them: a single
           full-width chip, not sharing their two-up row. */}
       {writingToolsOn && (
         <div className="sidebar-quick-actions">
@@ -582,11 +582,8 @@ export default function Sidebar() {
         </div>
       )}
 
-      {/* Translate/Correct only appear once a plugin advertising the
-          `writing-tools` capability is enabled (see writingToolsAvailable) —
-          same opt-in shape the single "Writing Tools" entry used to have
-          under the More menu, just promoted to their own row now that
-          there are two of them. */}
+      {/* Translate/Correct show with the same Settings → Chat "Writing tools"
+          switch as Improve above, as their own two-up row. */}
       {writingToolsOn && (
         <div className="sidebar-quick-actions">
           <button

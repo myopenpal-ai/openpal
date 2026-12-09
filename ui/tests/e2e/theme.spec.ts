@@ -623,58 +623,35 @@ for (const { os, theme } of AGAINST_THE_OS) {
   });
 }
 
-// The Translate screen's two language pickers are the one place the app sets no
-// colours on a native select, so the browser picks its background and text from
-// the used color-scheme. A theme that differs from the OS's would show there
-// first: a dark box on a light page, or the reverse. Writing Tools only appears
-// with a plugin that advertises the capability.
-const WRITING_TOOLS_PLUGIN = {
-  id: "writing-tools",
-  name: "Writing tools",
-  description: "",
-  version: "1.0.0",
-  author: "",
-  capabilities: ["writing-tools"],
-  enabled: true,
-  setup: { type: "ready" },
-  service: { type: "notApplicable" },
-  hasChat: false,
-  experimental: false,
-};
-
-/** How light a CSS `rgb()` or `rgba()` colour is, from 0 (black) to 1 (white). */
-function lightness(colour: string) {
-  const [r, g, b] = colour.match(/[\d.]+/g)!.slice(0, 3).map(Number);
-  return (r + g + b) / (3 * 255);
-}
-
+// The Translate screen's language pickers are app-styled buttons and
+// portalled popovers built from the palette tokens — not browser-drawn native
+// selects. Both surfaces must follow the light/dark tokens, whichever way the
+// OS is set.
 for (const { os, theme } of AGAINST_THE_OS) {
-  test(`${theme === "dark" ? "Dark" : "Light"} on a ${os} OS draws the Translate screen's un-styled select ${theme} too, in step with the page`, async ({
+  test(`${theme === "dark" ? "Dark" : "Light"} on a ${os} OS draws Translate's language trigger and popover from the ${theme} palette`, async ({
     page,
   }) => {
-    await openShell(page, {
-      os,
-      settings: { theme },
-      responses: { list_plugins: [WRITING_TOOLS_PLUGIN] },
-    });
+    await openShell(page, { os, settings: { theme } });
     await page.getByRole("button", { name: "Translate" }).click();
     const palette = PALETTE[theme];
 
-    // The page's own text box is painted from the tokens...
+    // The page's own text box and the language trigger are painted from the
+    // tokens...
     const source = page.getByRole("textbox", { name: "Your text" });
     await expect(source).toHaveCSS("background-color", palette.raised.rgb);
     await expect(source).toHaveCSS("color", palette.ink.rgb);
 
-    // ...and the browser-drawn select agrees with it, background and text both.
-    const select = page.getByRole("combobox", { name: "Translate from" });
-    await expect(select).toBeVisible();
-    const { background, text } = await select.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return { background: style.backgroundColor, text: style.color };
-    });
-    const dark = theme === "dark";
-    expect(lightness(background) < 0.5, `select background ${background}`).toBe(dark);
-    expect(lightness(text) > 0.5, `select text ${text}`).toBe(dark);
+    const trigger = page.getByRole("button", { name: "Translate from" });
+    await expect(trigger).toHaveCSS("background-color", palette.raised.rgb);
+    await expect(trigger).toHaveCSS("color", palette.ink.rgb);
+
+    // ...and so is the popover its click opens.
+    await trigger.click();
+    const popover = page.locator(".writing-tools-lang-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover).toHaveCSS("background-color", palette.raised.rgb);
+    const listbox = page.getByRole("listbox", { name: "Translate from" });
+    await expect(listbox).toHaveCSS("color", palette.ink.rgb);
   });
 }
 

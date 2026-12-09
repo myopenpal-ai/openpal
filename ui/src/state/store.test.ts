@@ -239,34 +239,15 @@ describe("modelBrowserAvailable", () => {
 });
 
 describe("writingToolsAvailable", () => {
-  it("is false with no plugins", () => {
-    expect(writingToolsAvailable([])).toBe(false);
+  it("is on by default: null/undefined settings and a missing field", () => {
+    expect(writingToolsAvailable(null)).toBe(true);
+    expect(writingToolsAvailable(undefined)).toBe(true);
+    expect(writingToolsAvailable({} as Settings)).toBe(true);
   });
 
-  it("is true when an enabled plugin advertises writing-tools", () => {
-    const plugins = [plugin({ capabilities: ["writing-tools"], enabled: true })];
-    expect(writingToolsAvailable(plugins)).toBe(true);
-  });
-
-  it("is false when the capability is present but the plugin is disabled", () => {
-    const plugins = [plugin({ capabilities: ["writing-tools"], enabled: false })];
-    expect(writingToolsAvailable(plugins)).toBe(false);
-  });
-
-  it("is false when other plugins are enabled but lack the capability", () => {
-    const plugins = [
-      plugin({ id: "web-search", capabilities: ["chat"], enabled: true }),
-      plugin({ id: "speech", capabilities: ["tts", "stt"], enabled: true }),
-    ];
-    expect(writingToolsAvailable(plugins)).toBe(false);
-  });
-
-  it("is true when only one of several enabled plugins has the capability", () => {
-    const plugins = [
-      plugin({ id: "web-search", capabilities: ["chat"], enabled: true }),
-      plugin({ id: "writing-tools-plugin", capabilities: ["writing-tools"], enabled: true }),
-    ];
-    expect(writingToolsAvailable(plugins)).toBe(true);
+  it("follows the Settings switch", () => {
+    expect(writingToolsAvailable({ writingToolsEnabled: true } as Settings)).toBe(true);
+    expect(writingToolsAvailable({ writingToolsEnabled: false } as Settings)).toBe(false);
   });
 });
 
@@ -413,6 +394,32 @@ describe("saveSettings experimentalFeatures", () => {
     await useStore.getState().saveSettings({ experimentalFeatures: false });
 
     expect(useStore.getState().moreDialogPage).toBe("plugins");
+  });
+});
+
+describe("saveSettings writingToolsEnabled", () => {
+  afterEach(() => {
+    useStore.setState({ view: "chat", settings: null });
+  });
+
+  it.each(["translate", "correct", "improve"] as const)(
+    "turning it off while %s is open returns to Chat",
+    async (view) => {
+      useStore.setState({ settings: { writingToolsEnabled: true } as Settings, view });
+
+      await useStore.getState().saveSettings({ writingToolsEnabled: false });
+
+      expect(updateSettings).toHaveBeenCalledWith({ writingToolsEnabled: false });
+      expect(useStore.getState().view).toBe("chat");
+    },
+  );
+
+  it("leaves the open screen alone when it is turned on", async () => {
+    useStore.setState({ settings: { writingToolsEnabled: false } as Settings, view: "improve" });
+
+    await useStore.getState().saveSettings({ writingToolsEnabled: true });
+
+    expect(useStore.getState().view).toBe("improve");
   });
 });
 

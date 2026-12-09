@@ -128,6 +128,11 @@
       "label": "Afficher les statistiques de génération",
       "hint": "Affiche la vitesse de chaque réponse (jetons par seconde) et sa durée totale (raisonnement et réponse compris) en petit texte en dessous."
     },
+    "writingTools": {
+      "title": "Outils d’écriture",
+      "label": "Afficher les outils d’écriture",
+      "hint": "Ajoute Améliorer un message, Traduire et Corriger dans la barre latérale pour reformuler un brouillon ou traduire et corriger un texte avec le modèle déjà chargé. Désactivez cette option pour garder la barre latérale simple."
+    },
     "autoUnload": {
       "label": "Chargement intelligent du modèle",
       "hint": "Pendant que vous tapez, votre IA reste chargée (ou commence à charger si elle est en veille) pour être prête plus vite. Après un moment d'inactivité sans rien à faire, elle se décharge automatiquement pour libérer de la mémoire. Vous recevrez d'abord un avertissement, que vous pouvez annuler.",
@@ -1381,6 +1386,8 @@
     "sourceLangAriaLabel": "Traduire depuis",
     "targetLangAriaLabel": "Traduire vers",
     "chooseLanguage": "Choisir une langue",
+    "searchLanguages": "Rechercher une langue",
+    "noMatchingLanguage": "Aucune langue ne correspond",
     "sourceLabel": "Votre texte",
     "sourcePlaceholder": "Collez ou tapez votre texte ici…",
     "uploadDocument": "Importer un document",
@@ -1403,8 +1410,7 @@
     "correcting": "Correction…",
     "stop": "Arrêter",
     "runTranslate": "Traduire",
-    "runCorrect": "Corriger",
-    "localFirstNote": "Rien de ce que vous tapez ici ne quitte votre Mac."
+    "runCorrect": "Corriger"
   },
   "improveView": {
     "title": "Améliorer un message",
@@ -1427,8 +1433,7 @@
     "toneCustom": "Personnalisé",
     "customToneLabel": "Vos consignes",
     "customTonePlaceholder": "Ex. : rendez-le plus chaleureux et plus court.",
-    "tooLong": "Ce message est trop long à améliorer. Essayez quelque chose de plus court.",
-    "localNote": "Ceci utilise la même IA que celle avec qui vous discutez déjà, jamais un second modèle."
+    "tooLong": "Ce message est trop long à améliorer. Essayez quelque chose de plus court."
   },
   "markdown": {
     "languageLabel": "Langage : {{language}}",

@@ -426,8 +426,8 @@ plain Vite dev server with the Tauri IPC layer mocked:
   which palette `global.css` paints and that Light and Dark pin `color-scheme`;
   that System follows an OS flip while the app is open and a pinned theme
   ignores it; the Settings → General control (names, arrow keys, a pick that
-  shows before its save settles); that portalled dialogs, a native select and
-  the phone-width layout (English and French) follow it; and that after a
+  shows before its save settles); that portalled dialogs, the language picker
+  and the phone-width layout (English and French) follow it; and that after a
   relaunch (`support/persistedSettings.ts` makes the mocked backend remember
   saves) `<html data-theme>` is already set when the shell or onboarding first
   appears, while the lock screen, drawn before settings can be read, follows the
@@ -435,14 +435,17 @@ plain Vite dev server with the Tauri IPC layer mocked:
   select popups and scrollbars, a real OS appearance change reaching
   WKWebView/WebView2 and the production stylesheet stay manual checks.
 - `ui/tests/e2e/writing-tools.spec.ts` is the Writing Tools screens in a real
-  browser: Improve's tone picker takes exactly one choice at a time, reveals the
-  one Custom instructions field, and the typed instructions survive a relaunch
-  (via `support/persistedSettings.ts`); and Correct is one textbox with no
-  result pane, whose painted mirror matches the textarea's box, font metrics and
-  text character for character — the marks are placed at text offsets in that
-  mirror, so a drift there puts every suggestion beside its words. It never runs
-  the model: the streaming commands are Channels the mocked tier cannot answer,
-  so marks, progressive output and Stop stay with the Vitest and Rust tests.
+  browser: Writing tools are on by default, the Settings → Chat switch hides and
+  restores every sidebar and composer surface (and returns an open screen to
+  Chat), and New chat and the quick actions share one button shape; Improve's
+  tone picker takes exactly one choice at a time, reveals the one Custom
+  instructions field, and the typed instructions survive a relaunch (via
+  `support/persistedSettings.ts`); and Correct is one textbox with no result
+  pane, whose painted mirror matches the textarea's box, font metrics and text
+  character for character — the marks are placed at text offsets in that mirror,
+  so a drift there puts every suggestion beside its words. It never runs the
+  model: the streaming commands are Channels the mocked tier cannot answer, so
+  marks, progressive output and Stop stay with the Vitest and Rust tests.
 - `ui/tests/e2e/injection-review.spec.ts` drives the prompt-injection review
   card: attach a file, send, the card, Stop / Continue / Escape, the notice
   line, the "Not sent to the AI" tag, and what `save_conversation` gets;

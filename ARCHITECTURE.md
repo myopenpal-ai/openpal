@@ -422,11 +422,9 @@ sampling, and an output cleaner that strips scaffolding (preambles, quotes,
 code fences, trailing notes) and rejects anything that looks like an
 answer, a refusal, a language switch, or a runaway/truncated rewrite —
 those cases leave the draft untouched with a status message rather than
-silently corrupting what the user typed. Gated by the same `writing-tools`
-plugin capability as Translate/Correct (`writingToolsAvailable`) rather than
-a Settings field of its own — off by default, since unlike the app's silent
-auto-tuning helpers this adds a visible affordance and costs a generation
-per press; enabling "Writing Tools" in Add-ons now reveals all three. The
+silently corrupting what the user typed. Shown by the same Settings → Chat
+"Writing tools" switch as Translate/Correct (`writingToolsAvailable`), which
+is **on by default** and is the one thing that hides all three surfaces. The
 rewrite always replaces the draft atomically (never streamed token-by-token
 into the textarea) and is one Undo click or Escape away from being reverted
 — native undo can't help here, since a programmatic textarea update doesn't
@@ -435,8 +433,7 @@ daily message cap only when parental controls are actually enabled, so the
 vast majority of users (who never touch that feature) are never
 double-charged for an edit that's always followed by a real, counted send,
 while a capped child can't use it as an unlimited, friction-free channel to
-the model. Original design (predating the move into the `writing-tools`
-plugin) in `docs/design/PROMPT_ENHANCER.md`.
+the model. Original design in `docs/design/PROMPT_ENHANCER.md`.
 
 **Search and Projects: a plain scan, and one project per conversation.**
 `store::search` (`crates/core/src/store.rs`) is a case-insensitive

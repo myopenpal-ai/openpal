@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import "../i18n";
 import Sidebar from "./Sidebar";
 import { useStore } from "../state/store";
-import type { ConversationMeta, ModelInfo, PluginInfo, Project, Settings } from "../lib/types";
+import type { ConversationMeta, ModelInfo, Project, Settings } from "../lib/types";
 
 vi.mock("../lib/api", () => ({
   api: {
@@ -23,12 +23,6 @@ function meta(id: string, title: string): ConversationMeta {
   return { id, title, createdAtMs: now, updatedAtMs: now, messageCount: 2, taskType: "general", pinned: false, unread: false };
 }
 
-const WRITING_TOOLS = {
-  id: "writing-tools",
-  capabilities: ["writing-tools"],
-  enabled: true,
-} as unknown as PluginInfo;
-
 const PROJECT: Project = { id: "p1", name: "Research", createdAtMs: 0, updatedAtMs: 0 };
 
 describe("Sidebar while a reply is generating", () => {
@@ -36,7 +30,8 @@ describe("Sidebar while a reply is generating", () => {
     useStore.setState({
       conversations: [meta("a", "Generating here"), meta("b", "Another chat")],
       projects: [PROJECT],
-      plugins: [WRITING_TOOLS],
+      settings: { writingToolsEnabled: true } as Settings,
+      plugins: [],
       active: null,
       view: "chat",
       engine: { type: "stopped" },
@@ -79,6 +74,16 @@ describe("Sidebar while a reply is generating", () => {
     expect(useStore.getState().openConversation).toHaveBeenCalledWith("b");
     await user.click(screen.getByRole("button", { name: "New chat" }));
     expect(useStore.getState().newChat).toHaveBeenCalled();
+  });
+
+  it("hides the writing-tool quick actions when the switch is off", () => {
+    useStore.setState({ settings: { writingToolsEnabled: false } as Settings });
+    render(<Sidebar />);
+
+    for (const name of ["Improve a message", "Translate", "Correct"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "New chat" })).toBeInTheDocument();
   });
 
   it("keeps selection and bulk delete usable", async () => {

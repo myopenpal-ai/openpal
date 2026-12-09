@@ -1222,6 +1222,13 @@ export interface Settings {
    * `store.ts`. Turning it off never rewrites a feature's own choice, so
    * turning it back on restores each one as it was. */
   experimentalFeatures: boolean;
+  /** Settings → Chat "Writing tools" switch, **on by default**: shows the
+   * sidebar's Improve a message / Translate / Correct actions and the
+   * composer's Improve action. Built into OpenPal, not a plugin. Missing from
+   * an older settings row means on (the Rust struct-level `#[serde(default)]`
+   * fills it from `Settings::default`), so `writingToolsAvailable` treats
+   * `null`/missing as on too. */
+  writingToolsEnabled: boolean;
   /** The app's colour theme (Settings → General, and the onboarding step):
    * "system" follows the OS's light or dark setting and is the default,
    * "light" and "dark" pin one whatever the OS says. A `String` on the Rust

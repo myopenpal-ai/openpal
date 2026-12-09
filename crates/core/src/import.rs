@@ -643,7 +643,7 @@ mod tests {
         crate::custom::save(&dst, &local).unwrap();
         dst.execute(
             "INSERT INTO plugin_records (key, json) VALUES ('current', ?1)",
-            [r#"{"writing-tools":{"enabled":true,"setupVersion":"2.0.0"}}"#],
+            [r#"{"legacy-addon":{"enabled":true,"setupVersion":"2.0.0"}}"#],
         )
         .unwrap();
 
@@ -699,7 +699,7 @@ mod tests {
             "enabled comes over; setup stays this device's own (never set up here)"
         );
         assert_eq!(
-            plugins["writing-tools"],
+            plugins["legacy-addon"],
             serde_json::json!({"enabled": true, "setupVersion": "2.0.0"}),
             "a plugin the export doesn't mention is left alone"
         );
