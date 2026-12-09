@@ -109,6 +109,17 @@ mod tests {
     }
 
     #[test]
+    fn writing_tools_default_on_for_a_settings_row_predating_them() {
+        // Writing tools became a built-in, on-by-default feature with no
+        // plugin record. An older row has no `writingToolsEnabled` key, and
+        // the struct-level `#[serde(default)]` must read it as on.
+        assert!(Settings::default().writing_tools_enabled);
+        let conn = test_conn();
+        write_raw(&conn, r#"{"onboardingCompleted": true}"#);
+        assert!(load(&conn).writing_tools_enabled);
+    }
+
+    #[test]
     fn auto_unload_fields_default_in_for_a_settings_row_predating_them() {
         // Simulates an existing user's settings row from before this feature
         // shipped: the new keys are simply absent. `#[serde(default)]` on the

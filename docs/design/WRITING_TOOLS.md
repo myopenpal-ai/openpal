@@ -1,7 +1,16 @@
-# Writing Tools — translate & correct, plugin-gated
+# Writing Tools — translate & correct, built in
 
 Plan produced 2026-08-28 (codebase research fork + manual verification of every
 cited file:line before writing this down).
+
+> **2026-12 update (#177): the plugin gate is superseded.** Writing Tools are
+> a normal built-in part of OpenPal now, shown by default. The `plugins/
+> writing-tools/` capability-flag plugin and all of its capability gating are
+> deleted. A **Settings → Chat → Writing tools** switch, on by default, is the
+> one thing that hides Translate, Correct, Improve a message and the composer's
+> Improve action. Every "opt-in plugin", "off by default" and "plugin-gated"
+> statement below records the original decision and is no longer the shipped
+> behaviour.
 
 > **2026-09 update:** the shared one-shot helper this plan built,
 > `run_writing_tool_stream`, was generalized and renamed to
@@ -46,11 +55,13 @@ screens and not a chat-composer toggle.
 
 ## Decisions locked in (asked and answered before this plan was written)
 
-1. **Placement: opt-in capability-flag plugin**, not an always-visible core
-   nav item. Mirrors `hf-browser` exactly — invisible to beginners until they
+1. ~~**Placement: opt-in capability-flag plugin**, not an always-visible core
+   nav item.~~ **Superseded by #177:** built in and on by default, hidden from
+   Settings → Chat. The original rationale — invisible to beginners until they
    open Add-ons, zero default-path complexity added, consistent with
    AGENTS.md's "gate advanced capability behind Settings → Advanced or the
-   plugin system."
+   plugin system" — was reversed because the ticket makes Writing Tools part
+   of the beginner default path, with a one-click hide instead of an enable.
 2. **UI shape: a dedicated tool screen**, not a chat-composer mode toggle
    (rejected the web-search-globe pattern). Translation and correction are
    single-turn, structured, and *not* a conversation — treating them as a chat

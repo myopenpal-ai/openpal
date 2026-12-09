@@ -39,9 +39,10 @@ const ignoreTokens: (event: ChatEvent) => void = () => undefined;
 
 /**
  * The standalone "Improve a message" screen — reachable from the sidebar
- * quick-action row below "+ New chat", gated by the `writing-tools` plugin
- * (`writingToolsAvailable`), same as Translate/Correct — see `loadPlugins`/
- * `setPluginEnabled`'s matching view redirect. Lets the user improve a
+ * quick-action row below "+ New chat", shown with the rest of Writing Tools
+ * while Settings → Chat's "Writing tools" switch is on (`writingToolsAvailable`,
+ * on by default), same as Translate/Correct — see `saveSettings`'s matching
+ * view redirect. Lets the user improve a
  * message before there's a conversation to put it in — the composer's own
  * inline "Improve my message" button (`ChatView.tsx`) covers the
  * in-conversation case; this covers "I have a draft but haven't started

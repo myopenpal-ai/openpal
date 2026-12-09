@@ -177,10 +177,11 @@ The core/GUI/bundler separation exists so other platforms land by adding
 bundler targets and engine assets — the app logic is already portable. If
 you run OpenPal on Windows or Linux, bug reports are very welcome.
 
-Unfinished plugins (web search, voice, writing tools, …) only appear once
-**Settings → Advanced → Experimental features** is on. Agent mode,
-multi-device sync and remote access are separate opt-in switches in Settings,
-all off by default.
+Unfinished plugins (web search, voice, …) only appear once
+**Settings → Advanced → Experimental features** is on. Writing tools are
+built in and on by default — **Settings → Chat → Writing tools** hides them.
+Agent mode, multi-device sync and remote access are separate opt-in switches
+in Settings, all off by default.
 
 ## Contributing
 

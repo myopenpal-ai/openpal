@@ -1,6 +1,7 @@
-//! Pure request-body builders for the Writing Tools plugin's Translate and
-//! Correct commands (`writing-tools` capability, `plugins/writing-tools`) —
-//! the translate/correct twin of `crate::engine`'s `build_classify_body`/
+//! Pure request-body builders for the built-in Writing Tools screens' Translate
+//! and Correct commands (shown by default; Settings → Chat → Writing tools
+//! hides them) — the translate/correct twin of `crate::engine`'s
+//! `build_classify_body`/
 //! `build_risk_classify_body`: pure functions, no I/O, unit-testable without
 //! a live server. Unlike those, these back a foreground, user-initiated,
 //! *streamed* free-text completion rather than classify's background,

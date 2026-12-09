@@ -20,6 +20,13 @@ vi.mock("../lib/api", () => ({
   api: { correctStream, translateStream, stopGeneration, copyText, saveWritingToolResult, pickAttachments },
 }));
 
+/** Open the target-language picker and choose a language by name — the
+ * app-styled replacement for the old native `<select>`. */
+async function pickTarget(user: ReturnType<typeof userEvent.setup>, name = "French") {
+  await user.click(screen.getByRole("button", { name: "Translate into" }));
+  await user.click(screen.getByRole("option", { name }));
+}
+
 /** Stand-in for a chat reply already using the model: a request at the head
  * of the store's queue that ends when `finish` is called. */
 function replyRunning() {
@@ -268,6 +275,25 @@ describe("Correct mode — working indicator and Stop", () => {
 });
 
 describe("Translate mode", () => {
+  it("keeps Run disabled until a target language is chosen, and offers Detect only as a source", async () => {
+    const user = userEvent.setup();
+    render(<WritingToolsScreen mode="translate" />);
+    await user.type(screen.getByLabelText("Your text"), "hello");
+    expect(screen.getByRole("button", { name: "Translate" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Translate from" }));
+    expect(screen.getByRole("option", { name: "Detect language" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Translate into" }));
+    expect(
+      screen.queryByRole("option", { name: "Detect language" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "French" }));
+
+    expect(screen.getByRole("button", { name: "Translate" })).toBeEnabled();
+  });
+
   it("streams the translation progressively with a working indicator", async () => {
     let release!: () => void;
     translateStream.mockImplementation(
@@ -286,7 +312,7 @@ describe("Translate mode", () => {
     const user = userEvent.setup();
     render(<WritingToolsScreen mode="translate" />);
     await user.type(screen.getByLabelText("Your text"), "hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
 
     expect(await screen.findByText("Translating…")).toBeInTheDocument();
@@ -314,7 +340,7 @@ describe("Translate mode", () => {
     const user = userEvent.setup();
     render(<WritingToolsScreen mode="translate" />);
     await user.type(screen.getByLabelText("Your text"), "hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
     await screen.findByDisplayValue("Bonjour");
 
@@ -348,7 +374,7 @@ describe("Translate mode", () => {
     render(<WritingToolsScreen mode="translate" />);
     await user.click(screen.getByRole("button", { name: "Upload a document" }));
     await screen.findByDisplayValue("hello");
-    await user.selectOptions(screen.getByLabelText("Translate into"), "fr");
+    await pickTarget(user);
     await user.click(screen.getByRole("button", { name: "Translate" }));
     await screen.findByDisplayValue("Bonjour");
 

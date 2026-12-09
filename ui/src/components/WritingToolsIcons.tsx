@@ -181,3 +181,36 @@ export const StartChatIcon = ({ className = "writing-tools-icon" }: IconProps) =
     <path d="M4.5 6.5h15a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H10l-4 3v-3H4.5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z" />
   </svg>
 );
+
+/** Language picker's disclosure mark. */
+export const ChevronDownIcon = ({ className = "writing-tools-icon" }: IconProps) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M6 9.5l6 6 6-6" />
+  </svg>
+);
+
+/** Language picker's search field mark. */
+export const SearchIcon = ({ className = "writing-tools-icon" }: IconProps) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <circle cx="10.5" cy="10.5" r="6.5" />
+    <path d="M19.5 19.5 15 15" />
+  </svg>
+);

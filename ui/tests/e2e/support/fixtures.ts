@@ -31,6 +31,7 @@ export function freshInstallResponses(overrides: Record<string, unknown> = {}) {
       theme: "system",
       desktopNotifications: false,
       autoDeleteAfterDays: null,
+      writingToolsEnabled: true,
     },
     get_engine_status: { type: "stopped" },
     list_conversations: [],

@@ -18,6 +18,7 @@ import {
   LanguagesIcon,
 } from "../components/WritingToolsIcons";
 import { useStore } from "../state/store";
+import LanguagePicker from "../components/LanguagePicker";
 import { WRITING_TOOL_LANGUAGES } from "../lib/writingToolsLanguages";
 import { chunkText } from "../lib/writingToolsChunking";
 import {
@@ -31,10 +32,11 @@ import {
 export type WritingToolsMode = "translate" | "correct";
 
 /**
- * The shared Translate/Correct screen, gated behind the `writing-tools`
- * plugin capability. `TranslateView`/`CorrectView` are thin wrappers that
- * fix `mode` for their own route — see those files for why they're separate
- * pages rather than one screen with an in-page toggle. Single-turn,
+ * The shared Translate/Correct screen, shown with the rest of Writing Tools
+ * while Settings → Chat's "Writing tools" switch is on (on by default; see
+ * `writingToolsAvailable`). `TranslateView`/`CorrectView` are thin wrappers
+ * that fix `mode` for their own route — see those files for why they're
+ * separate pages rather than one screen with an in-page toggle. Single-turn,
  * non-conversational: no Library entry, no `app_db` persistence, so this
  * owns its own local state and calls `api.translateStream`/`api.correctStream`
  * directly rather than going through a store action the way ordinary chat's
@@ -388,37 +390,23 @@ export default function WritingToolsScreen({ mode }: { mode: WritingToolsMode })
 
           {mode === "translate" && (
             <div className="writing-tools-lang-row">
-              <select
-                value={sourceLang ?? ""}
+              <LanguagePicker
+                ariaLabel={t("writingTools.sourceLangAriaLabel")}
+                value={sourceLang}
+                onChange={setSourceLang}
+                includeDetect
                 disabled={busy}
-                aria-label={t("writingTools.sourceLangAriaLabel")}
-                onChange={(e) => setSourceLang(e.target.value || null)}
-              >
-                <option value="">{t("writingTools.detectLanguage")}</option>
-                {WRITING_TOOL_LANGUAGES.map((lang) => (
-                  <option key={lang.id} value={lang.id}>
-                    {lang.name}
-                  </option>
-                ))}
-              </select>
+              />
               <span className="writing-tools-lang-arrow" aria-hidden="true">
                 →
               </span>
-              <select
-                value={targetLang ?? ""}
+              <LanguagePicker
+                ariaLabel={t("writingTools.targetLangAriaLabel")}
+                value={targetLang}
+                onChange={setTargetLang}
+                includeDetect={false}
                 disabled={busy}
-                aria-label={t("writingTools.targetLangAriaLabel")}
-                onChange={(e) => setTargetLang(e.target.value || null)}
-              >
-                <option value="" disabled>
-                  {t("writingTools.chooseLanguage")}
-                </option>
-                {WRITING_TOOL_LANGUAGES.map((lang) => (
-                  <option key={lang.id} value={lang.id}>
-                    {lang.name}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
           )}
 

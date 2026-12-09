@@ -1943,6 +1943,16 @@ pub struct Settings {
     /// rewrites a feature's own choice, so turning it back on restores each
     /// one as it was.
     pub experimental_features: bool,
+    /// Settings → Chat "Writing tools" switch, **on by default**: shows the
+    /// sidebar's Improve a message / Translate / Correct actions and the
+    /// composer's Improve action. These are a built-in part of OpenPal, not a
+    /// plugin — this is the one switch that hides them. On by default, and on
+    /// for a settings row saved before this field existed (struct-level
+    /// `#[serde(default)]` fills it from `Settings::default`), which is the
+    /// deliberate reversal of the old opt-in plugin gate recorded in
+    /// `docs/design/WRITING_TOOLS.md`. Turning it off never affects queued or
+    /// running work beyond the UI's own redirect back to Chat.
+    pub writing_tools_enabled: bool,
     /// The app's colour theme, chosen in Settings → General and in the
     /// onboarding step: "system" (the default) follows the OS's light or dark
     /// setting, "light" and "dark" pin one whatever the OS says. Validity is
@@ -2015,6 +2025,7 @@ impl Default for Settings {
             favorite_model_ids: Vec::new(),
             custom_models_enabled: false,
             experimental_features: false,
+            writing_tools_enabled: true,
             theme: "system".to_string(),
             desktop_notifications: false,
             auto_delete_after_days: None,

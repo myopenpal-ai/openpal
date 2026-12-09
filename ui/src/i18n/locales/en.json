@@ -128,6 +128,11 @@
       "label": "Show generation stats",
       "hint": "Show each reply's speed (tokens per second) and how long it took (thinking and the answer combined) in small text beneath it."
     },
+    "writingTools": {
+      "title": "Writing tools",
+      "label": "Show writing tools",
+      "hint": "Adds Improve a message, Translate and Correct to the sidebar so you can rewrite a draft or translate and fix text with the model that's already loaded. Turn this off to keep the sidebar simple."
+    },
     "autoUnload": {
       "label": "Smart model loading",
       "hint": "While you're typing, your AI stays loaded (or starts loading if it's asleep) so it's ready sooner. Once it's sat idle a while with nothing to do, it unloads automatically to free up memory. You'll get a heads-up first, and you can cancel it.",
@@ -1378,6 +1383,8 @@
     "sourceLangAriaLabel": "Translate from",
     "targetLangAriaLabel": "Translate into",
     "chooseLanguage": "Choose a language",
+    "searchLanguages": "Search languages",
+    "noMatchingLanguage": "No matching language",
     "sourceLabel": "Your text",
     "sourcePlaceholder": "Paste or type your text here…",
     "uploadDocument": "Upload a document",

@@ -2467,12 +2467,12 @@ function Composer({ locked }: { locked: boolean }) {
   const webSearchUsable = webSearchReady && !cloudMode && !isAndroid;
   const webSearchOn = webSearchUsable && webSearch;
 
-  // The Message improver: gated by the `writing-tools` plugin, same as
-  // Translate/Correct (unlike web search/agent tools, no cloud/Android
-  // restriction — `enhance_prompt` runs through the same `chat_stream`-shaped
-  // path those already use everywhere, including Android's RemoteBackend and
-  // the cloud backend).
-  const improverOn = writingToolsAvailable(plugins);
+  // The Message improver: part of Writing Tools, so it shares Settings →
+  // Chat's "Writing tools" switch with Translate/Correct (unlike web
+  // search/agent tools, no cloud/Android restriction — `enhance_prompt` runs
+  // through the same `chat_stream`-shaped path those already use everywhere,
+  // including Android's RemoteBackend and the cloud backend).
+  const improverOn = writingToolsAvailable(settings);
 
   // Same shape as web search: shown once agent mode is enabled in Settings,
   // usable only once a workspace folder is also configured there, off for a
@@ -3031,7 +3031,7 @@ function Composer({ locked }: { locked: boolean }) {
           {improverOn && (
             <button
               type="button"
-              className={`composer-tool${improving ? " is-improving" : ""}`}
+              className={`composer-tool composer-tool-improve${improving ? " is-improving" : ""}`}
               onClick={() => void improve()}
               disabled={blocker !== null}
               aria-label={

@@ -375,8 +375,8 @@ impl PluginManager {
     /// [`PluginManifest::core`]) are omitted — there's nothing for the user
     /// to enable/disable, so the Add-ons screen has nothing to show for them.
     /// Experimental plugins are omitted too while experimental features are
-    /// off, so no UI surface gated on one (Browse, Writing Tools, the Voice
-    /// mic, …) can appear either.
+    /// off, so no UI surface gated on one (Browse, the Voice mic, …) can
+    /// appear either.
     pub async fn list(&self) -> Vec<PluginInfo> {
         let inner = self.inner.lock().await;
         self.plugins
@@ -1439,38 +1439,6 @@ mod tests {
         assert!(!provides(&p, "remote-inference"));
     }
 
-    /// The shipped writing-tools manifest is also python-less (see
-    /// PLUGINS.md §8): a pure UI-capability flag with no setup/service/chat
-    /// of its own, same shape as smart-model-router. Unlike smart-model-router, though,
-    /// its capability gates a UI surface only — per `docs/design/HF_BROWSER.md`'s
-    /// decision 2, `translate_stream`/`correct_stream` are net-new Tauri
-    /// commands with no other call site, so they are deliberately **not**
-    /// gated by `PluginManager::capability_enabled` (unlike smart-model-router's
-    /// capability, which also gates `commands::classify_message`).
-    #[test]
-    fn parses_the_writing_tools_manifest() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/writing-tools/plugin.json"
-        );
-        let raw = std::fs::read_to_string(path).expect("writing-tools plugin.json present");
-        let m: PluginManifest = serde_json::from_str(&raw).expect("manifest parses");
-        assert_eq!(m.id, "writing-tools");
-        assert!(m.capabilities.iter().any(|c| c == "writing-tools"));
-        assert!(
-            m.python.is_none(),
-            "writing-tools is python-less -- pure Rust + UI"
-        );
-
-        let p = DiscoveredPlugin {
-            manifest: m,
-            dir: PathBuf::from("/tmp/x"),
-        };
-        assert!(!has_chat(&p));
-        assert!(!has_service(&p));
-        assert!(!provides(&p, "writing-tools"));
-    }
-
     #[test]
     fn provides_requires_capability_and_service() {
         // Advertises tts but has no service -> not consumable as a service cap.
@@ -1506,10 +1474,9 @@ mod tests {
     /// real `PluginManager` at the repo's actual `plugins/` directory (the
     /// exact dev-mode fallback `resolve_plugin_dirs` uses,
     /// crates/app/src/state.rs:307) with no `plugins.json` yet, and confirm
-    /// `list_plugins()` would show all six built-ins (hf-browser,
-    /// smart-model-router, remote-inference, and writing-tools
-    /// disabled-but-ready by default; speech and web-search disabled and not
-    /// set up). Exercising
+    /// `list_plugins()` would show all five built-ins (hf-browser,
+    /// smart-model-router, and remote-inference disabled-but-ready by default;
+    /// speech and web-search disabled and not set up). Exercising
     /// this in-process stands in for a GUI check of the Plugins screen, as
     /// it looks once experimental features are on (every add-on shipped today
     /// is experimental, so the list is empty otherwise).
@@ -1533,8 +1500,7 @@ mod tests {
                 "remote-inference",
                 "smart-model-router",
                 "speech",
-                "web-search",
-                "writing-tools"
+                "web-search"
             ]
         );
         assert!(plugins.iter().all(|p| p.experimental));
@@ -1599,32 +1565,6 @@ mod tests {
             router.service
         );
         assert!(!router.has_chat);
-
-        let writing_tools = plugins
-            .iter()
-            .find(|p| p.id == "writing-tools")
-            .expect("writing-tools discovered");
-        assert_eq!(writing_tools.name, "Writing Tools");
-        assert!(writing_tools
-            .capabilities
-            .iter()
-            .any(|c| c == "writing-tools"));
-        // Never enabled by default — the Writing Tools sidebar entry stays
-        // hidden until the user opts in from Add-ons.
-        assert!(!writing_tools.enabled);
-        // Python-less: "ready" immediately, no venv/setup ever runs, and the
-        // service is permanently notApplicable — same as hf-browser/smart-model-router.
-        assert!(
-            matches!(writing_tools.setup, SetupState::Ready),
-            "expected Ready, got {:?}",
-            writing_tools.setup
-        );
-        assert!(
-            matches!(writing_tools.service, ServiceState::NotApplicable),
-            "expected NotApplicable, got {:?}",
-            writing_tools.service
-        );
-        assert!(!writing_tools.has_chat);
     }
 
     /// `capability_enabled` is the backend-side analogue of
@@ -1678,7 +1618,7 @@ mod tests {
         assert!(manager.list().await.is_empty());
         let mut failed = false;
         let refused = manager
-            .set_enabled("writing-tools", true, |e| {
+            .set_enabled("hf-browser", true, |e| {
                 failed |= matches!(e, PluginEvent::Failed { .. });
             })
             .await;
@@ -1687,25 +1627,25 @@ mod tests {
 
         manager.set_experimental_features(true);
         manager
-            .set_enabled("writing-tools", true, |_| {})
+            .set_enabled("hf-browser", true, |_| {})
             .await
-            .expect("writing-tools is python-less, enabling can't fail");
-        assert!(manager.capability_enabled("writing-tools").await);
+            .expect("hf-browser is python-less, enabling can't fail");
+        assert!(manager.capability_enabled("model-browser").await);
 
         manager.set_experimental_features(false);
         manager.stop_experimental_services().await;
         assert!(manager.list().await.is_empty());
-        assert!(!manager.capability_enabled("writing-tools").await);
+        assert!(!manager.capability_enabled("model-browser").await);
 
         manager.set_experimental_features(true);
-        assert!(manager.capability_enabled("writing-tools").await);
-        let writing_tools = manager
+        assert!(manager.capability_enabled("model-browser").await);
+        let hf = manager
             .list()
             .await
             .into_iter()
-            .find(|p| p.id == "writing-tools")
-            .expect("writing-tools listed again");
-        assert!(writing_tools.enabled, "the per-plugin choice survives");
+            .find(|p| p.id == "hf-browser")
+            .expect("hf-browser listed again");
+        assert!(hf.enabled, "the per-plugin choice survives");
     }
 
     /// Only plugins whose manifest says `"experimental": true` depend on the
@@ -1926,6 +1866,31 @@ mod tests {
         );
         manager.set_experimental_features(true);
         assert!(manager.list().await.is_empty());
+    }
+
+    /// The deleted `writing-tools` plugin's leftover `plugins.json` record
+    /// (issue #177) is inert: discovery drives the list, so an upgraded
+    /// install whose records still name it never sees it again and nothing
+    /// errors when a capability check looks for it.
+    #[tokio::test]
+    async fn stale_writing_tools_record_is_inert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = test_conn();
+        import_records_json(
+            &db.lock().unwrap(),
+            r#"{"writing-tools":{"enabled":true,"setupVersion":"0.7.0"}}"#,
+        )
+        .unwrap();
+
+        let manager = PluginManager::new(
+            vec![tmp.path().join("plugins")],
+            tmp.path().join("plugin-data"),
+            db,
+        );
+        manager.set_experimental_features(true);
+
+        assert!(manager.list().await.is_empty());
+        assert!(!manager.capability_enabled("writing-tools").await);
     }
 
     /// A `"core": true` plugin is never shown as an

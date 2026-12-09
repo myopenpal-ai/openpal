@@ -1918,20 +1918,26 @@ export function modelBrowserAvailable(plugins: PluginInfo[]): boolean {
   return plugins.some((p) => p.capabilities.includes("model-browser") && p.enabled);
 }
 
-/** Whether the Writing Tools plugin is enabled -- gates the sidebar's
- * Translate/Correct/Improve entries, the "translate"/"correct"/"improve"
- * views they open, and the composer's inline "Improve my message" button.
- * Same capability-and-`enabled` check as `modelBrowserAvailable`, not a fixed
- * plugin id, so any plugin that advertises `writing-tools` lights it up.
- * Deliberately does NOT check `service` (a python-less plugin's service is
- * always "notApplicable", never "running" -- see plugins/PLUGINS.md section 8)
- * or `setup` (trivially "ready" the instant a python-less plugin is enabled).
- * Like `modelBrowserAvailable` (and unlike `smartModelRouterAvailable`), this gates
- * navigation destinations, so it needs a "translate"/"correct"/"improve"
- * counterpart to the mid-session capability-disappears redirect that the
- * Browse page already gets. */
-export function writingToolsAvailable(plugins: PluginInfo[]): boolean {
-  return plugins.some((p) => p.capabilities.includes("writing-tools") && p.enabled);
+/** Whether Writing Tools are shown: Settings → Chat's "Writing tools" switch
+ * (on by default). Gates the sidebar's Improve a message / Translate /
+ * Correct entries, the "translate"/"correct"/"improve" views they open, and
+ * the composer's inline "Improve my message" button.
+ *
+ * These are built into OpenPal now, not a plugin capability — this is the one
+ * switch that hides them. `null`/missing settings count as on (see the Rust
+ * `Settings` field's `#[serde(default)]`), so the pre-boot render doesn't
+ * flash them away and back. Because it gates navigation destinations,
+ * `saveSettings` and `reloadAfterImport` redirect an open Writing Tools view
+ * to Chat when it turns off. */
+export function writingToolsAvailable(
+  settings: Pick<Settings, "writingToolsEnabled"> | null | undefined,
+): boolean {
+  return settings?.writingToolsEnabled !== false;
+}
+
+/** Whether `view` is one of the Writing Tools screens the switch above hides. */
+function isWritingToolsView(view: View): boolean {
+  return view === "translate" || view === "correct" || view === "improve";
 }
 
 /** Whether a More dialog page can be reached right now — the sidebar's More
@@ -2770,13 +2776,6 @@ export const useStore = create<Store>()((set, get) => ({
       if (get().moreDialogPage === "discover" && !modelBrowserAvailable(plugins)) {
         set({ moreDialogPage: "library" });
       }
-      const view = get().view;
-      if (
-        (view === "translate" || view === "correct" || view === "improve") &&
-        !writingToolsAvailable(plugins)
-      ) {
-        set({ view: "chat" });
-      }
       // The Plugins entry is gone while there's nothing to list (every add-on
       // can be experimental, and hidden with that switch off) — land on the
       // dialog's first page rather than an empty one.
@@ -2807,13 +2806,6 @@ export const useStore = create<Store>()((set, get) => ({
       // entry just unmounted — follow it off that page now.
       if (get().moreDialogPage === "discover" && !modelBrowserAvailable(get().plugins)) {
         set({ moreDialogPage: "library" });
-      }
-      const view = get().view;
-      if (
-        (view === "translate" || view === "correct" || view === "improve") &&
-        !writingToolsAvailable(get().plugins)
-      ) {
-        set({ view: "chat" });
       }
     }
 
@@ -3664,6 +3656,13 @@ export const useStore = create<Store>()((set, get) => ({
       if ("agentModeEnabled" in patch) {
         set({ agentTools: agentToolsAvailable(next) });
       }
+      // The sidebar rows and composer action unmount the moment this switch
+      // goes off, so an open Writing Tools screen would be a dead end —
+      // follow them back to Chat. `reloadAfterImport` does the same for
+      // settings that arrive from an import.
+      if (!writingToolsAvailable(next) && isWritingToolsView(get().view)) {
+        set({ view: "chat" });
+      }
       // Experimental features gate experimental plugins server-side
       // (`list_plugins` omits them while they're off), so every surface
       // gated on one follows this reload. Turning them back on restores
@@ -3696,6 +3695,11 @@ export const useStore = create<Store>()((set, get) => ({
         const settings = await api.getSettings();
         await i18n.changeLanguage(settings.language);
         set({ settings, agentTools: agentToolsAvailable(settings) });
+        // Imported settings can turn Writing Tools off while one of its
+        // screens is open — same redirect `saveSettings` does.
+        if (!writingToolsAvailable(settings) && isWritingToolsView(get().view)) {
+          set({ view: "chat" });
+        }
       }
       if (summary.skills > 0) void get().loadSkills();
       // Imported settings can change fit (`diskOffload`) and which plugins

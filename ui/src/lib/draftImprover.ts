@@ -46,8 +46,8 @@ export function joinImproved(prefix: string, text: string): string {
 
 /** Every reason the "Improve my message" item can be disabled/hidden for.
  * Deliberately has no `"off"` member: the item isn't rendered at all when
- * the `writing-tools` plugin is off, so there is nothing for this union to
- * represent in that case — see the Composer's own gating
+ * Settings → Chat's "Writing tools" switch is off, so there is nothing for
+ * this union to represent in that case — see the Composer's own gating
  * (`writingToolsAvailable`). */
 export type ImproveBlocker =
   | "locked"
