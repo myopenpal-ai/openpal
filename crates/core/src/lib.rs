@@ -21,6 +21,8 @@
 //! - [`engine`] — manage a `llama-server` subprocess and stream chat completions.
 //! - [`cloud`] — chat with a signed-in account's cloud model instead of the
 //!   local engine.
+//! - [`console`] — spawn console children without a console window on Windows
+//!   (the engine, the engine probes, `icacls`, `powershell`); no-op elsewhere.
 //! - [`sse`] — the OpenAI-compatible chat SSE parser shared by `engine` and
 //!   `cloud`.
 //! - [`plugin`] — runtime plugin framework (enable/disable, setup, services, chat).
@@ -62,6 +64,7 @@ pub mod backup;
 pub mod boot;
 pub mod catalog;
 pub mod cloud;
+pub mod console;
 /// The same client driven against the backend's contract double, end to end.
 /// Test-only and `#[ignore]`d (it needs a live server); CI's `contract-smoke`
 /// job runs it against the digest-pinned image.

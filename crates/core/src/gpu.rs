@@ -21,6 +21,7 @@
 //! Detection runs once at startup (`crates/app/src/state.rs`'s
 //! `finish_unlock`) — the GPU doesn't change while the app runs.
 
+use crate::console::HideConsole;
 use std::path::Path;
 
 /// A GPU the engine's Vulkan backend can use.
@@ -37,6 +38,7 @@ pub struct VulkanGpu {
 /// the probe fails in any way — GPU detection must never break startup.
 pub fn detect_vulkan_gpu(engine_binary: &Path) -> Option<VulkanGpu> {
     let output = std::process::Command::new(engine_binary)
+        .hide_console()
         .arg("--list-devices")
         .output()
         .ok()?;

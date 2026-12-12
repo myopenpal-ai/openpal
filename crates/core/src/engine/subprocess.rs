@@ -13,7 +13,8 @@
 //!      + `cfg.extra_args`, where `<token>` is a fresh random hex token per
 //!        start so other local processes can't talk to the server.
 //!        Redirect stdout+stderr to `<log_dir>/engine.log` (truncate per start —
-//!        this file is our #1 debugging tool).
+//!        this file is our #1 debugging tool) and, on Windows, spawn with no
+//!        console window (`crate::console`).
 //!   4. Status: `Starting`. Poll `GET /health` every 300ms — `/health` is
 //!      public even with `--api-key` (verified llama.cpp behavior), so the
 //!      poll needs no key. Verified behavior
@@ -56,6 +57,7 @@
 //! `&self` (interior mutability via `tokio::sync::Mutex`).
 
 use super::{ActivityInfo, EngineBackend, EngineEndpoint, MtpRestart};
+use crate::console::HideConsole;
 use crate::crypto::kdf::derive_subkey;
 use crate::crypto::key::DataKey;
 use crate::crypto::logframe;
@@ -746,7 +748,11 @@ impl SubprocessBackend {
         let log_err = log.try_clone()?;
 
         let mut cmd = tokio::process::Command::new(server_binary);
-        cmd.arg("-m")
+        // No console window on Windows (see `crate::console`): the engine's
+        // stdout/stderr still go to `engine.log` below, so the window was
+        // never the diagnostic surface.
+        cmd.hide_console()
+            .arg("-m")
             .arg(model_path)
             .arg("--port")
             .arg(port.to_string())

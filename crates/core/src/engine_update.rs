@@ -29,6 +29,7 @@
 //! not DRM. Only a successfully fetched manifest that positively names the
 //! active build as unsafe gates it.
 
+use crate::console::HideConsole;
 use crate::download;
 use crate::types::DownloadEvent;
 use crate::update_portable;
@@ -260,10 +261,25 @@ pub fn extract_and_install(
     // this directory, regardless of platform (a no-op off macOS).
     update_portable::strip_quarantine(&target_dir);
 
-    match Command::new(&binary_path).arg("--version").status() {
-        Ok(status) if status.success() => {}
-        Ok(status) => {
-            tracing::warn!("engine update smoke test exited with {status}");
+    // `.output()` rather than `.status()`: packaged Windows builds have no
+    // stdout to inherit, and the child is spawned with no console at all (see
+    // `crate::console`) — real pipe handles keep the probe harmless and let a
+    // failure log what the binary actually printed.
+    match Command::new(&binary_path)
+        .hide_console()
+        .arg("--version")
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!(
+                status = %output.status,
+                stdout = %stdout.trim(),
+                stderr = %stderr.trim(),
+                "engine update smoke test exited non-zero"
+            );
             return Err(Error::Update(SMOKE_TEST_MSG.to_string()));
         }
         Err(e) => {
