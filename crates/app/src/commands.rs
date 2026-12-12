@@ -17,6 +17,7 @@ use openpal_core::account::{Account, AccountEvent};
 use openpal_core::agent::consent::ConsentDecision;
 use openpal_core::agent::{AgentDeps, EventSink, ReviewDecision, ToolGrant};
 use openpal_core::cloud::CloudModelInfo;
+use openpal_core::console::HideConsole;
 use openpal_core::engine::{self, EngineEndpoint, STARTUP_TIMEOUT};
 use openpal_core::injection::{self, Source, TurnGuard};
 use openpal_core::plugin::{PluginEvent, PluginInfo, PluginManager};
@@ -1690,6 +1691,7 @@ async fn engine_supports_mtp(binary: &std::path::Path) -> bool {
     let binary = binary.to_path_buf();
     tokio::task::spawn_blocking(move || {
         std::process::Command::new(&binary)
+            .hide_console()
             .arg("--help")
             .output()
             .ok()

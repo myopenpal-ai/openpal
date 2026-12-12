@@ -10,8 +10,11 @@
 //!
 //! The whole body is guarded by `cfg!(windows)` (a runtime check, not `#[cfg]`)
 //! so it still type-checks on every platform; it only *does* anything on
-//! Windows. It uses cross-platform `std` only.
+//! Windows. It uses cross-platform `std` only, plus the cross-platform
+//! [`openpal_core::console`] helper for the one child process it spawns
+//! (`icacls`) so it opens no console window on Windows.
 
+use openpal_core::console::HideConsole;
 use std::path::{Path, PathBuf};
 
 /// Finish an in-place Portable update if this launch is the update helper
@@ -71,12 +74,17 @@ fn grant_appcontainer_acls(runtime: &Path) {
     // *S-1-15-2-1 = ALL APPLICATION PACKAGES, *S-1-15-2-2 = ALL RESTRICTED
     // APPLICATION PACKAGES. (OI)(CI) makes the grant inherit to the contents.
     for sid in ["*S-1-15-2-1", "*S-1-15-2-2"] {
+        // No console flash, and no relying on inherited std handles: packaged
+        // builds are GUI-subsystem, so `.status()` would hand `icacls` an
+        // invalid stdout; `.output()` gives it real pipes. Only the exit code
+        // matters here.
         let status = std::process::Command::new("icacls")
+            .hide_console()
             .arg(runtime)
             .arg("/grant")
             .arg(format!("{sid}:(OI)(CI)(RX)"))
-            .status();
-        granted &= matches!(status, Ok(s) if s.success());
+            .output();
+        granted &= matches!(status, Ok(o) if o.status.success());
     }
     if granted {
         let _ = std::fs::write(&sentinel, b"");

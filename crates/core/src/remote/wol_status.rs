@@ -77,11 +77,14 @@ fn detect_platform() -> WolStatus {
 
 #[cfg(target_os = "windows")]
 fn detect_platform() -> WolStatus {
+    use crate::console::HideConsole;
+
     // Best-effort: `Get-NetAdapterPowerManagement` exposes `WakeOnMagicPacket`
     // per adapter. Not exercised in CI (Windows packaging is separate,
     // pending platform bring-up) — any failure or unexpected output
     // reports `Unknown`, never a false negative.
     let output = std::process::Command::new("powershell")
+        .hide_console()
         .args([
             "-NoProfile",
             "-Command",

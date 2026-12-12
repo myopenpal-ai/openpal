@@ -552,6 +552,10 @@ chat:          POST /v1/chat/completions {stream: true} → parse SSE lines →
 stop / exit:   child.kill(); kill_on_drop covers panics
 ```
 
+On Windows the engine is spawned with `CREATE_NO_WINDOW`
+(`crates/core/src/console.rs`), so it opens no console window; its
+stdout/stderr still go to `logs/engine.log` either way.
+
 ## Logging
 
 `crates/app/src/logging.rs` brings up `tracing` at startup (from
@@ -561,6 +565,12 @@ stop / exit:   child.kill(); kill_on_drop covers panics
   `tracing-appender` (non-blocking writer; the `WorkerGuard` lives in
   `AppState`). Stdout is added too in debug builds. The old stdout-only setup
   was discarded in packaged builds — there's no console.
+- **No child consoles on Windows**: every console-subsystem child the app
+  spawns — the engine, the `--list-devices`/`--help`/`--version` probes,
+  `icacls` on the Portable build's first launch, `powershell` for Wake-on-LAN —
+  goes through `crates/core/src/console.rs`'s `HideConsole`, which sets
+  `CREATE_NO_WINDOW` so none of them ever owns a console window. No-op on
+  macOS/Linux; engine output still lands in `logs/engine.log`.
 - **Rotation/retention**: daily roll, newest 14 files kept.
 - **Level**: `RUST_LOG` wins (dev); otherwise `Settings.logLevel`
   (Settings → Advanced → "Logs & diagnostics"), read at startup, so a change applies on the

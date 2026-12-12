@@ -23,6 +23,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Cloud chat announces itself as a beta, names the model that actually answered when a daily cap substitutes a smaller one (with the reset time), and hides the generation sliders a cloud model does not support instead of leaving them silently inert; a signed-out window now chats locally again rather than queueing cloud turns.
 - Writing Tools are built in and on by default: Improve, Translate and Correct appear in the sidebar without enabling a plugin, a Settings → Chat "Writing tools" switch hides and restores them, the Translate screen's language pickers are searchable in-app controls instead of native selects, and New chat and the quick actions share one button style.
 - Full-SKU update checks no longer report a false "check your internet" error when the feed is Portable-only: the app now reads the manifest itself, the bundled updater pubkey is stored in Tauri's required .pub format, Full builds advertise per-arch archives, and both the nightly feed-health alarm and the promote workflow refuse a feed without usable Full packages for every macOS arch.
+- Loading a model no longer opens a second console window on Windows, and neither launching the app, checking a GPU, updating the engine nor checking Wake-on-LAN flashes one; the engine keeps writing to its log file either way.
 
 ## [0.2.0] - 2026-11-16
 
