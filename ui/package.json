@@ -44,7 +44,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "@vitejs/plugin-react": "^6",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
