@@ -14,6 +14,9 @@ plugin dir itself is read-only):
   1. The prebuilt Piper TTS binary for this platform -> <data>/piper/
   2. One Piper voice model (.onnx + .onnx.json)       -> <data>/voices/
   3. The faster-whisper STT model                     -> <data>/whisper/
+  4. One second of audio through the real STT path, so a dependency set that
+     imports but cannot decode fails *setup* instead of every dictation
+     (the PyAV 19 fiasco, OpenPal #186)
 
 Progress is newline-delimited JSON on **stdout** (flushed):
 
@@ -231,6 +234,25 @@ def _install_whisper(cfg: cfgmod.Config) -> None:
     progress("Speech recognition ready.", 0.95)
 
 
+def _verify_transcription(cfg: cfgmod.Config) -> None:
+    """Prove the install can actually transcribe, not just import.
+
+    Instantiating ``WhisperModel`` says nothing about the audio decode path, and
+    that is precisely where a broken dependency combination hides: PyAV 19 vs
+    faster-whisper 1.2.1 let setup report success and then 500'd on every
+    dictation (OpenPal #186). One second of silence through the real code path
+    costs a few hundred milliseconds and turns that into a setup failure with a
+    traceback in ``setup.log``.
+    """
+    progress("Checking speech recognition…", 0.96)
+    import numpy as np
+
+    from openpal_speech import stt
+
+    result = stt.transcribe_array(cfg, np.zeros(16000, dtype=np.float32), language="en")
+    log(f"Speech recognition decoded a test clip ({result.text!r}).")
+
+
 # --------------------------------------------------------------------------
 # Safe archive extraction (defend against path traversal)
 # --------------------------------------------------------------------------
@@ -310,6 +332,7 @@ def run_setup(data_dir: str) -> None:
     _install_piper(cfg)
     _install_voice(cfg)
     _install_whisper(cfg)
+    _verify_transcription(cfg)
     progress("Voice features ready.", 1.0)
     _emit({"type": "done"})
 

@@ -70,3 +70,14 @@ jobs:
       - name: Run tests
         working-directory: plugins/speech
         run: python -m pytest -q --cov=openpal_speech --cov=setup_plugin --cov-report=term-missing
+      # The real decode path: downloads the `tiny` model (~75 MB) and pushes one
+      # second of audio through faster-whisper, exactly as dictation does. This
+      # is the step that catches a dependency set which imports, passes every
+      # mocked test, and still cannot decode: PyAV 19 removed
+      # `av.open(metadata_errors=…)` out from under faster-whisper 1.2.1 and
+      # every dictation answered 500 while CI stayed green (OpenPal #186).
+      - name: Transcribe real audio (decode path)
+        working-directory: plugins/speech
+        env:
+          OPENPAL_WHISPER_MODEL: tiny
+        run: python -m pytest -q -m model

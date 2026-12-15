@@ -1527,6 +1527,55 @@ mod stream_chunk_tests {
 }
 
 // ---------------------------------------------------------------------------
+// Voice typing (streaming dictation)
+// ---------------------------------------------------------------------------
+
+/// One event from the Voice plugin's dictation WebSocket, forwarded to the
+/// composer as it arrives. Wire format: `plugins/speech/PROTOCOL.md` (the
+/// plugin's own JSON, which `crates/app/src/commands.rs` maps onto this enum so
+/// the UI only sees the camelCase shape it already knows from [`ChatEvent`]).
+///
+/// Why the split matters: only [`DictationEvent::Final`] ever reaches the draft,
+/// while [`DictationEvent::Partial`] is a preview. A hypothesis that gets
+/// revised (or thrown away as a hallucination) can therefore never duplicate,
+/// reorder or retract text the user has already seen inserted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DictationEvent {
+    /// The service accepted the session, so the app can stop saying "starting
+    /// up…". `language` is what Whisper was told to transcribe in ("auto" when
+    /// detection is on).
+    Ready {
+        model: String,
+        language: String,
+        sample_rate: u32,
+    },
+    /// Input meter plus speech activity, a few times a second: `level` is the
+    /// RMS of the frame just captured (0.0-1.0, for the mic button's pulse) and
+    /// `speech` is the segmenter's own verdict.
+    Vad { speech: bool, level: f32 },
+    /// A volatile hypothesis for the open segment. `text` is the whole segment
+    /// so far; its first `stable` words were agreed by two consecutive decodes
+    /// (LocalAgreement-2) and will not move again. Everything after them may.
+    Partial { text: String, stable: u32 },
+    /// A closed segment, decoded once more at full quality. This is the only
+    /// text the draft receives.
+    Final { seg: u32, text: String },
+    /// The session ended by itself or on request. `reason` is `"stop"`,
+    /// `"silence"` (the auto-finish after a long pause), `"timeout"` or
+    /// `"error"`; `text` is the whole transcript, for a caller that would
+    /// rather have it in one piece than stitch the finals together.
+    Done { reason: String, text: String },
+    /// `message` is safe to show to a non-technical user.
+    Error { message: String },
+}
+
+// ---------------------------------------------------------------------------
 // Conversations
 // ---------------------------------------------------------------------------
 

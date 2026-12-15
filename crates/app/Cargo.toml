@@ -65,9 +65,10 @@ tauri = { version = "2", features = ["test"] }
 rfd = { version = "0.17", default-features = false, features = ["common-controls-v6", "gtk3"] }
 # Native audio I/O for the Voice plugin (the webview can't open the mic or reach
 # the loopback service — see src/audio.rs). cpal = microphone capture, rodio =
-# playback, hound = WAV encode. rodio decodes WAV (Piper's output, used for
-# read-aloud) and MP3 (the remote voice-preview samples); rodio's `mp3` feature
-# is pure-Rust symphonia, so it adds no system libs to the signed bundle.
+# playback. rodio decodes WAV (Piper's output, used for read-aloud) and MP3 (the
+# remote voice-preview samples); rodio's `mp3` feature is pure-Rust symphonia, so
+# it adds no system libs to the signed bundle. Dictation sends raw PCM, so there
+# is no WAV encoder here any more (`hound` was only for that).
 # `playback` (default-features = false) gates the device-sink/player API rodio
 # 0.20+ moved behind (src/audio.rs uses DeviceSinkBuilder + Player).
 # Desktop-only: Voice is dropped from mobile v1 (docs/design/MOBILE.md), and cpal's
@@ -78,7 +79,13 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 # link the same native ALSA lib on Linux, which Cargo rejects (`links` conflict).
 cpal = "0.18"
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3"] }
-hound = "3.5"
+
+# Dictation is a WebSocket (plugins/speech/PROTOCOL.md): raw PCM up, JSON events
+# down. reqwest cannot speak WS, and the async client needs a Sink/Stream, which
+# is `futures-util` (already in the lock through openpal-core) — so this adds one
+# crate tree, not two.
+tokio-tungstenite = "0.30"
+futures-util = { workspace = true }
 
 # OS-native notifications on Linux (src/notify/freedesktop.rs, D-Bus through
 # zbus) and on macOS outside an app bundle (src/notify/macos_dev.rs, the legacy

@@ -9,6 +9,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 
 ## [Unreleased]
 
+
 - Mandatory password encryption: Standard Notes-style per-conversation keys sealed under a password-derived root, a mandatory first-run password on every onboarding path (portable included), and an id-preserving, in-place migration for existing installs.
 - Open the app at launch from the OS keychain without a password: on installed desktop builds a password-protected install unlocks straight in (the OS keychain stands in for the typed password), portable builds still prompt, and a keychain failure always falls back to the password gate.
 - Block the app and engine on unsafe published versions: a manifest-declared minimum supported version and blocked-version list turn the voluntary update dialog into a blocking, non-dismissable gate until a safe version is installed; an unsafe active engine build blocks chat and model usage until the engine is updated.
@@ -24,6 +25,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Writing Tools are built in and on by default: Improve, Translate and Correct appear in the sidebar without enabling a plugin, a Settings → Chat "Writing tools" switch hides and restores them, the Translate screen's language pickers are searchable in-app controls instead of native selects, and New chat and the quick actions share one button style.
 - Full-SKU update checks no longer report a false "check your internet" error when the feed is Portable-only: the app now reads the manifest itself, the bundled updater pubkey is stored in Tauri's required .pub format, Full builds advertise per-arch archives, and both the nightly feed-health alarm and the promote workflow refuse a feed without usable Full packages for every macOS arch.
 - Loading a model no longer opens a second console window on Windows, and neither launching the app, checking a GPU, updating the engine nor checking Wake-on-LAN flashes one; the engine keeps writing to its log file either way.
+- Voice typing is live: dictation segments what you say as you speak, shows the words it has agreed on in a preview strip under the composer, drops each finished phrase into your message as it is recognized, and ends by itself after ten seconds of silence. Dictation that failed with a server error on installs whose speech dependencies auto-updated is fixed, and setup now decodes a test clip so a broken speech dependency fails installation instead of every request.
 
 ## [0.2.0] - 2026-11-16
 

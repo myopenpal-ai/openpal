@@ -341,7 +341,7 @@ added.
      dependency table as `rfd`; `crates/app/src/audio.rs` (desktop, cpal/
      rodio, unchanged) now sits behind `#[cfg(not(any(target_os =
      "android", target_os = "ios")))]`, with a new `audio_mobile.rs` (same
-     `AudioPlayer`/`record_wav` public API, inert bodies) behind the mobile
+     `AudioPlayer`/`record_pcm` public API, inert bodies) behind the mobile
      `cfg`, selected via `#[path]` in `lib.rs`'s `mod audio;` — `state.rs`
      and `commands.rs` need zero changes.
    - ~~Currently blocking~~ — **fixed**: past the native-linking crash, the

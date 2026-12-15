@@ -24,4 +24,5 @@ Read them as **point-in-time records, not specs**:
 | [PRIVATE_COMPUTE.md](PRIVATE_COMPUTE.md) | Spike finding: can the inference host share compute without reading requests or replies? (issue #44) |
 | [PROMPT_ENHANCER.md](PROMPT_ENHANCER.md) | "Improve my message", the one-shot draft rewrite |
 | [SPEED_ESTIMATE_ACCURACY.md](SPEED_ESTIMATE_ACCURACY.md) | Making the tokens/second estimate match reality |
+| [STT_STREAMING.md](STT_STREAMING.md) | Live voice typing: VAD segmentation, partials, finals on pause |
 | [WRITING_TOOLS.md](WRITING_TOOLS.md) | The built-in writing tools (Translate/Correct) |

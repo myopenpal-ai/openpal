@@ -684,8 +684,9 @@ pub struct AppState {
     /// turns, Writing Tools, the Message improver, the safety classifier.
     /// See `crate::generation`.
     pub generation: GenerationQueue,
-    /// Stop flag for an in-flight voice-typing recording, if any (set by
-    /// `stop_dictation` to end recording and transcribe what was captured).
+    /// Stop flag for an in-flight dictation, if any. `stop_dictation` sets it,
+    /// which ends the microphone capture; `transcribe_speech` then asks the
+    /// plugin to finish the open phrase and returns the transcript.
     pub dictation_stop: tokio::sync::Mutex<Option<Arc<AtomicBool>>>,
     /// Native audio playback for the Voice plugin's "read aloud".
     pub audio: AudioPlayer,
