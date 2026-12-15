@@ -12,6 +12,14 @@
 //! the manager through Tauri commands. Mutable state (venv, downloads, logs)
 //! lives under a per-plugin **data dir**, never in the (possibly read-only)
 //! plugin directory.
+//!
+//! The Python runtime those venvs are built from lives in [`python`] — a
+//! bundled, pinned `uv` that provisions its own interpreter, so setup never
+//! depends on a system `python3` (issue #100).
+
+mod python;
+
+pub use python::{PythonToolchain, StepError, UvRuntime, VenvId};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -28,6 +36,35 @@ use tokio::time::Instant;
 
 const GENERIC: &str = "Something went wrong with that add-on. Please try again.";
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(120);
+
+// User-facing setup failures. Every one of these is shown verbatim in
+// Add-ons, so each names a real cause and a next step — the bug this replaces
+// told people with no Python 3 at all to "check your internet connection".
+
+/// No usable interpreter to build a venv from (the system-Python fallback
+/// only: production builds carry a bundled uv and never reach this).
+const PYTHON_MISSING: &str = "OpenPal needs Python 3 to set up this add-on and couldn't find one \
+                               it can use. Install Python 3 from python.org, then try again.";
+/// The bundled runtime couldn't install its pinned interpreter — the one path
+/// here that really is usually the network.
+const PYTHON_PREPARE_FAILED: &str = "Couldn't prepare the add-on's Python. Check your internet \
+                                     connection and try again.";
+/// The staged uv binary vanished from the app bundle.
+const RUNTIME_DAMAGED: &str = "OpenPal is missing a file it needs for add-ons. Reinstalling \
+                               OpenPal will fix it.";
+/// `python -m venv` exists but its `pip` support was stripped (some Linux
+/// distros ship `python3` without `python3-venv`).
+const PYTHON_NO_PIP: &str = "This computer's Python 3 is missing a part OpenPal needs. Reinstall \
+                             Python 3 (with pip) from python.org, then try again.";
+const PIP_NETWORK: &str = "Couldn't install the add-on's parts. Check your internet connection \
+                           and try again.";
+/// Anything else pip can fail with — most often a package with no wheel for
+/// this computer, which the old message blamed on the internet.
+const PIP_OTHER: &str = "Couldn't install the add-on's parts. Please try again — if it keeps \
+                         happening, this add-on may not work on this computer.";
+/// A venv we rebuilt from scratch still couldn't be used.
+const VENV_DAMAGED: &str = "OpenPal couldn't set up this add-on's Python environment. Open \
+                            Add-ons and try again.";
 
 /// Plugin ids that were renamed, as `(old, new)`. A persisted record under
 /// the old id is carried over to the new one on load (see
@@ -281,12 +318,31 @@ pub struct PluginManager {
     /// it back on restores each plugin as it was. Off until the app layer
     /// calls [`Self::set_experimental_features`].
     experimental: AtomicBool,
+    /// Where plugin venvs' Python comes from: the app's bundled `uv`
+    /// ([`PythonToolchain::Uv`]) in a packaged build, or an existing interpreter
+    /// ([`PythonToolchain::System`]) in dev/CI. Resolved once at construction so
+    /// every setup step and venv check agrees on it.
+    python: PythonToolchain,
 }
 
 impl PluginManager {
     /// Discover plugins from `plugin_dirs` (first id wins) and load persisted
-    /// enable/setup records. No processes are started here.
+    /// enable/setup records. No processes are started here. Venvs are built
+    /// with a system `python3` — the app passes its bundled runtime through
+    /// [`Self::with_python`] instead.
     pub fn new(plugin_dirs: Vec<PathBuf>, data_root: PathBuf, db: Arc<Mutex<Connection>>) -> Self {
+        Self::with_python(plugin_dirs, data_root, db, PythonToolchain::from_env(None))
+    }
+
+    /// [`Self::new`] with an explicit Python runtime. A packaged app passes the
+    /// bundled uv (see [`PythonToolchain::from_env`]), so plugin setup needs no
+    /// Python on the host at all.
+    pub fn with_python(
+        plugin_dirs: Vec<PathBuf>,
+        data_root: PathBuf,
+        db: Arc<Mutex<Connection>>,
+        python: PythonToolchain,
+    ) -> Self {
         let mut plugins = discover(&plugin_dirs);
         plugins.retain(|p| {
             !RENAMED_PLUGIN_IDS
@@ -299,7 +355,7 @@ impl PluginManager {
         }
         let mut runtime = HashMap::new();
         for p in &plugins {
-            let setup = if is_set_up(&records, &data_root, p) {
+            let setup = if is_set_up(&records, &data_root, p, &python) {
                 SetupState::Ready
             } else {
                 SetupState::NotSetup
@@ -326,6 +382,7 @@ impl PluginManager {
             client: reqwest::Client::new(),
             core_provision_lock: tokio::sync::Mutex::new(()),
             experimental: AtomicBool::new(false),
+            python,
         }
     }
 
@@ -507,7 +564,7 @@ impl PluginManager {
                 script: p.dir.join(chat),
                 cwd: p.dir.clone(),
                 data_dir,
-                setup_ready: is_set_up(&inner.records, &self.data_root, p),
+                setup_ready: is_set_up(&inner.records, &self.data_root, p, &self.python),
                 has_service: has_service(p),
             });
         }
@@ -526,7 +583,8 @@ impl PluginManager {
             if !provides(p, capability) {
                 continue;
             }
-            if !self.is_active(&inner.records, p) || !is_set_up(&inner.records, &self.data_root, p)
+            if !self.is_active(&inner.records, p)
+                || !is_set_up(&inner.records, &self.data_root, p, &self.python)
             {
                 continue;
             }
@@ -691,7 +749,7 @@ impl PluginManager {
             for p in &self.plugins {
                 if let Some(rt) = inner.runtime.get_mut(&p.manifest.id) {
                     if matches!(rt.setup, SetupState::Ready | SetupState::NotSetup) {
-                        rt.setup = if is_set_up(&records, &self.data_root, p) {
+                        rt.setup = if is_set_up(&records, &self.data_root, p, &self.python) {
                             SetupState::Ready
                         } else {
                             SetupState::NotSetup
@@ -719,7 +777,7 @@ impl PluginManager {
 
     async fn is_ready(&self, p: &DiscoveredPlugin) -> bool {
         let inner = self.inner.lock().await;
-        is_set_up(&inner.records, &self.data_root, p)
+        is_set_up(&inner.records, &self.data_root, p, &self.python)
     }
 
     async fn set_setup(&self, id: &str, state: SetupState) {
@@ -736,11 +794,60 @@ impl PluginManager {
         }
     }
 
+    /// One-time install for a plugin: venv → requirements → setup script.
+    ///
+    /// A setup can fail because its venv is broken rather than because
+    /// anything is missing on the machine — a partial venv from an interrupted
+    /// run, or one left dangling by a Python upgrade. That failure is
+    /// repaired here: the venv is thrown away and the whole setup runs once
+    /// more, so a stale environment never hard-fails the add-on
+    /// (`plugins/PLUGINS.md` §3).
     async fn run_setup(
         &self,
         p: &DiscoveredPlugin,
         on_event: &mut (impl FnMut(PluginEvent) + Send),
     ) -> Result<(), String> {
+        match self.run_setup_steps(p, on_event, false).await {
+            Ok(()) => Ok(()),
+            Err(SetupFailure::Message(message)) => Err(message),
+            Err(SetupFailure::DamagedVenv) => {
+                tracing::warn!(
+                    plugin = %p.manifest.id,
+                    "its Python environment was unusable — rebuilding it once"
+                );
+                progress(on_event, "Repairing its Python environment…", Some(0.05));
+                self.set_setup(
+                    &p.manifest.id,
+                    SetupState::SettingUp {
+                        message: "Repairing its Python environment…".to_string(),
+                        fraction: Some(0.05),
+                    },
+                )
+                .await;
+                match self.run_setup_steps(p, on_event, true).await {
+                    Ok(()) => Ok(()),
+                    Err(SetupFailure::Message(message)) => Err(message),
+                    Err(SetupFailure::DamagedVenv) => {
+                        tracing::error!(
+                            plugin = %p.manifest.id,
+                            "still unusable after rebuilding its venv; see {}",
+                            self.data_root.join(&p.manifest.id).join("setup.log").display()
+                        );
+                        Err(VENV_DAMAGED.to_string())
+                    }
+                }
+            }
+        }
+    }
+
+    /// The ordered setup steps. `rebuild` forces a fresh venv even when the
+    /// current one looks usable ([`Self::run_setup`]'s repair pass).
+    async fn run_setup_steps(
+        &self,
+        p: &DiscoveredPlugin,
+        on_event: &mut (impl FnMut(PluginEvent) + Send),
+        rebuild: bool,
+    ) -> Result<(), SetupFailure> {
         let id = &p.manifest.id;
         let Some(py) = p.manifest.python.as_ref() else {
             return Ok(()); // nothing to install
@@ -748,15 +855,24 @@ impl PluginManager {
         let data_dir = self.data_root.join(id);
         std::fs::create_dir_all(&data_dir).map_err(|e| {
             tracing::error!("plugin {id}: could not create data dir: {e}");
-            GENERIC.to_string()
+            SetupFailure::Message(GENERIC.to_string())
         })?;
         let setup_log = data_dir.join("setup.log");
-        let _ = std::fs::File::create(&setup_log); // truncate per setup run
-        let venv = data_dir.join("venv");
+        if !rebuild {
+            let _ = std::fs::File::create(&setup_log); // truncate per setup run
+        }
+        let venv = venv_dir(&self.data_root, id);
         let venv_py = venv_python(&self.data_root, id);
 
+        // 0. Record which runtime this run uses, so `setup.log` explains itself
+        //    (a bug report about "no Python" is diagnosable from it).
+        append_log_line(
+            &setup_log,
+            &format!("# python runtime: {}", self.python.describe()),
+        );
+
         // 1. Python venv.
-        if !venv_py.exists() {
+        if rebuild || !venv_is_usable(&self.data_root, id, &self.python) {
             progress(on_event, "Creating its private Python space…", Some(0.1));
             self.set_setup(
                 id,
@@ -766,22 +882,19 @@ impl PluginManager {
                 },
             )
             .await;
-            run_step(
-                &base_python(),
-                &[
-                    "-m".into(),
-                    "venv".into(),
-                    venv.to_string_lossy().into_owned(),
-                ],
-                &p.dir,
-                &setup_log,
-            )
-            .await
-            .map_err(|e| {
-                tracing::error!("plugin {id}: venv creation failed: {e}");
-                "Couldn't set up the add-on's Python environment. Make sure Python 3 is \
-                 installed and try again."
-                    .to_string()
+            if let Err(e) = self.python.create_venv(&venv, &setup_log).await {
+                tracing::error!("plugin {id}: venv creation failed: {}", e.detail());
+                // Not repairable: we just built this one.
+                return Err(SetupFailure::Message(venv_step_message(&self.python, &e)));
+            }
+            // Tag the venv so a later pin bump (or a switch from system Python
+            // to the bundled runtime) reads as "needs setting up" and rebuilds
+            // it here, rather than failing at service start.
+            let marker = serde_json::to_string_pretty(&self.python.venv_id())
+                .unwrap_or_else(|_| "{}".to_string());
+            std::fs::write(venv_marker(&self.data_root, id), marker).map_err(|e| {
+                tracing::error!("plugin {id}: could not write the venv marker: {e}");
+                SetupFailure::Message(VENV_DAMAGED.to_string())
             })?;
         }
 
@@ -796,25 +909,24 @@ impl PluginManager {
                 },
             )
             .await;
-            run_step(
-                &venv_py,
-                &[
-                    "-m".into(),
-                    "pip".into(),
-                    "install".into(),
-                    "-r".into(),
-                    p.dir.join(req).to_string_lossy().into_owned(),
-                ],
-                &p.dir,
-                &setup_log,
-            )
-            .await
-            .map_err(|e| {
-                tracing::error!("plugin {id}: pip install failed: {e}");
-                "Couldn't install the add-on's parts. Check your internet connection and \
-                 try again."
-                    .to_string()
-            })?;
+            if let Err(e) = self
+                .python
+                .install_requirements(&venv_py, &p.dir.join(req), &setup_log)
+                .await
+            {
+                tracing::error!(
+                    "plugin {id}: installing requirements failed: {}",
+                    e.detail()
+                );
+                return Err(if e.is_spawn() {
+                    // Nothing ran: the venv's interpreter is gone or not
+                    // executable, which a rebuild fixes.
+                    SetupFailure::DamagedVenv
+                } else {
+                    let tail = read_log_tail(&setup_log, 200_000);
+                    SetupFailure::Message(classify_install_failure(&tail).to_string())
+                });
+            }
         }
 
         // 3. plugin-specific setup script (streams its own progress).
@@ -843,14 +955,14 @@ impl PluginManager {
         log: &Path,
         on_event: &mut (impl FnMut(PluginEvent) + Send),
         id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SetupFailure> {
         let err = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(log)
             .map_err(|e| {
                 tracing::error!("plugin {id}: open setup log: {e}");
-                GENERIC.to_string()
+                SetupFailure::Message(GENERIC.to_string())
             })?;
         let mut child = Command::new(python)
             .arg(script)
@@ -866,12 +978,17 @@ impl PluginManager {
             .spawn()
             .map_err(|e| {
                 tracing::error!("plugin {id}: spawn setup script: {e}");
-                GENERIC.to_string()
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    // The venv's interpreter is gone or not executable.
+                    SetupFailure::DamagedVenv
+                } else {
+                    SetupFailure::Message(GENERIC.to_string())
+                }
             })?;
 
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill().await;
-            return Err(GENERIC.to_string());
+            return Err(SetupFailure::Message(GENERIC.to_string()));
         };
         let mut lines = BufReader::new(stdout).lines();
         let mut terminal_error: Option<String> = None;
@@ -920,11 +1037,13 @@ impl PluginManager {
 
         let status = child.wait().await;
         if let Some(message) = terminal_error {
-            return Err(message);
+            return Err(SetupFailure::Message(message));
         }
         match status {
             Ok(s) if s.success() || done => Ok(()),
-            _ => Err("The add-on's setup didn't finish. Please try again.".to_string()),
+            _ => Err(SetupFailure::Message(
+                "The add-on's setup didn't finish. Please try again.".to_string(),
+            )),
         }
     }
 
@@ -970,11 +1089,29 @@ impl PluginManager {
             .stdout(Stdio::from(logf))
             .stderr(Stdio::from(logf2))
             .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(e) => {
                 tracing::error!("plugin {id}: spawn service failed: {e}");
-                "Couldn't start the add-on's background service.".to_string()
-            })?;
+                // A missing/un-runnable interpreter means the venv went stale
+                // (a Python upgrade, a half-deleted directory). Report setup as
+                // not done so Add-ons offers to rebuild it, instead of leaving
+                // a "ready" add-on that silently can't start.
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) {
+                    self.set_setup(id, SetupState::NotSetup).await;
+                    return Err(
+                        "The add-on's Python environment is damaged. Open Add-ons and \
+                                turn it on again to repair it."
+                            .to_string(),
+                    );
+                }
+                return Err("Couldn't start the add-on's background service.".to_string());
+            }
+        };
         tracing::info!(plugin = %id, port, "plugin service: starting");
 
         {
@@ -1095,16 +1232,71 @@ fn provides(p: &DiscoveredPlugin, capability: &str) -> bool {
     p.manifest.capabilities.iter().any(|c| c == capability) && has_service(p)
 }
 
+fn venv_dir(data_root: &Path, id: &str) -> PathBuf {
+    data_root.join(id).join("venv")
+}
+
+/// The interpreter inside a plugin's venv. The layout differs by platform:
+/// `bin/python` on Unix, `Scripts/python.exe` on Windows (the hardcoded
+/// `bin/python` this used to be is why plugin setup could never have worked on
+/// Windows, whatever Python was installed).
 fn venv_python(data_root: &Path, id: &str) -> PathBuf {
-    data_root.join(id).join("venv/bin/python")
+    let venv = venv_dir(data_root, id);
+    #[cfg(windows)]
+    {
+        venv.join("Scripts").join("python.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        venv.join("bin").join("python")
+    }
+}
+
+/// Where a venv records what built it (see [`VenvId`]).
+fn venv_marker(data_root: &Path, id: &str) -> PathBuf {
+    data_root.join(id).join("venv.json")
+}
+
+/// Whether a venv can actually be used: its interpreter is there and runnable,
+/// and it was built by the runtime we're using now.
+///
+/// This replaces a bare `exists()`, which was wrong in both directions: a
+/// dangling symlink left by a Homebrew Python upgrade passes `exists()` only
+/// until it doesn't, and a venv built from the *old* system Python kept looking
+/// valid after we switched to the bundled runtime. Anything that fails these
+/// checks is rebuilt by [`PluginManager::run_setup`] instead of failing later at
+/// service start.
+fn venv_is_usable(data_root: &Path, id: &str, runtime: &PythonToolchain) -> bool {
+    let venv = venv_dir(data_root, id);
+    let python = venv_python(data_root, id);
+    // `is_file` follows symlinks, so a dangling one reads as absent.
+    if !python.is_file() || !venv.join("pyvenv.cfg").is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(&python) {
+            Ok(meta) if meta.permissions().mode() & 0o111 != 0 => {}
+            _ => return false,
+        }
+    }
+    match std::fs::read_to_string(venv_marker(data_root, id)) {
+        Ok(raw) => {
+            matches!(serde_json::from_str::<VenvId>(&raw), Ok(built) if built == runtime.venv_id())
+        }
+        Err(_) => false,
+    }
 }
 
 /// A plugin is "set up" when its recorded setup version matches the manifest and
-/// its venv still exists. Python-less plugins need no setup.
+/// its venv is still usable on this machine (see [`venv_is_usable`]).
+/// Python-less plugins need no setup.
 fn is_set_up(
     records: &HashMap<String, PluginRecord>,
     data_root: &Path,
     p: &DiscoveredPlugin,
+    runtime: &PythonToolchain,
 ) -> bool {
     if p.manifest.python.is_none() {
         return true;
@@ -1113,7 +1305,7 @@ fn is_set_up(
         .get(&p.manifest.id)
         .and_then(|r| r.setup_version.as_deref())
         == Some(p.manifest.version.as_str());
-    version_matches && venv_python(data_root, &p.manifest.id).exists()
+    version_matches && venv_is_usable(data_root, &p.manifest.id, runtime)
 }
 
 fn progress(on_event: &mut (impl FnMut(PluginEvent) + Send), message: &str, fraction: Option<f32>) {
@@ -1123,29 +1315,87 @@ fn progress(on_event: &mut (impl FnMut(PluginEvent) + Send), message: &str, frac
     });
 }
 
-/// Run a command to completion, appending its output to `log`. Errors on a
-/// non-zero exit.
-async fn run_step(program: &Path, args: &[String], cwd: &Path, log: &Path) -> Result<(), String> {
-    let out = std::fs::OpenOptions::new()
+/// How a setup run ended when it didn't succeed. Only [`DamagedVenv`] is worth
+/// retrying — and only once, with a fresh venv.
+enum SetupFailure {
+    /// Nothing could be launched from the venv: its interpreter is missing or
+    /// not executable, so a rebuild may fix it.
+    DamagedVenv,
+    /// Final, already user-safe.
+    Message(String),
+}
+
+/// The message for a failed *venv creation* step. A rebuild can't help here
+/// (that step is the rebuild), so every case is final.
+fn venv_step_message(runtime: &PythonToolchain, error: &StepError) -> String {
+    match (runtime, error) {
+        // The system fallback: nothing to launch, or a `python3` that can't
+        // make a venv (a Homebrew formula that went away, a stripped
+        // `python3-venv`, macOS's Command Line Tools stub). All of them mean
+        // "this machine has no usable Python 3".
+        (PythonToolchain::System(_), _) => PYTHON_MISSING.to_string(),
+        // Bundled uv: provisioning the pinned interpreter is the step that
+        // needs the network. A spawn failure means the bundled binary itself
+        // is gone, which is not the user's fault to fix.
+        (PythonToolchain::Uv(_), StepError::Exit(_)) => PYTHON_PREPARE_FAILED.to_string(),
+        (PythonToolchain::Uv(_), StepError::Spawn(_)) => RUNTIME_DAMAGED.to_string(),
+    }
+}
+
+/// Pick the user-facing message for a failed `pip`/`uv pip install` from the
+/// setup log. The old code blamed the internet unconditionally, which is wrong
+/// for a Python install without `pip` and wrong for a package that simply has
+/// no wheel for this computer (see `plugins/speech/requirements.txt`).
+fn classify_install_failure(log: &str) -> &'static str {
+    let text = log.to_ascii_lowercase();
+    const MISSING_PIP: &[&str] = &[
+        "no module named pip",
+        "no module named ensurepip",
+        "ensurepip is not available",
+    ];
+    const NETWORK: &[&str] = &[
+        "temporary failure in name resolution",
+        "could not resolve host",
+        "name or service not known",
+        "network is unreachable",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "read timed out",
+        "failed to fetch",
+        "failed to download",
+        "certificate verify failed",
+        "proxy",
+    ];
+    if MISSING_PIP.iter().any(|needle| text.contains(needle)) {
+        PYTHON_NO_PIP
+    } else if NETWORK.iter().any(|needle| text.contains(needle)) {
+        PIP_NETWORK
+    } else {
+        PIP_OTHER
+    }
+}
+
+/// The last `max` bytes of a log file, lossily decoded — enough to classify a
+/// failure without loading a huge build log.
+fn read_log_tail(path: &Path, max: usize) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(max);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+/// Append one line to a log, ignoring failures (a log is diagnostics, never a
+/// reason for setup to fail).
+fn append_log_line(path: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log)
-        .map_err(|e| e.to_string())?;
-    let err = out.try_clone().map_err(|e| e.to_string())?;
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .env("PYTHONUNBUFFERED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(out))
-        .stderr(Stdio::from(err))
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("command exited with {status}"))
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
     }
 }
 
@@ -1259,18 +1509,6 @@ fn free_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// The interpreter used to *create* plugin venvs: an explicit `OPENPAL_PYTHON`,
-/// else `python3` from PATH.
-fn base_python() -> PathBuf {
-    if let Ok(p) = std::env::var("OPENPAL_PYTHON") {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return p;
-        }
-    }
-    PathBuf::from("python3")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1287,6 +1525,369 @@ mod tests {
             .unwrap()
             .0,
         ))
+    }
+
+    fn system_python(path: impl Into<PathBuf>) -> PythonToolchain {
+        PythonToolchain::System(path.into())
+    }
+
+    fn uv_runtime(uv: impl Into<PathBuf>, data_root: &Path) -> PythonToolchain {
+        PythonToolchain::Uv(UvRuntime {
+            uv: uv.into(),
+            python_install_dir: data_root.join(".python"),
+            cache_dir: data_root.join(".cache"),
+            stub_bin: None,
+            mirror: None,
+        })
+    }
+
+    /// The venv layout [`venv_is_usable`] accepts, with an interpreter that
+    /// does whatever `body` says (a shell script, so tests stay offline-free).
+    fn write_venv(data_root: &Path, id: &str, runtime: &PythonToolchain, body: &str) -> PathBuf {
+        let venv = venv_dir(data_root, id);
+        let python = venv_python(data_root, id);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&python); // a dangling symlink would make `write` fail
+        std::fs::write(&python, body).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /fake\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            venv_marker(data_root, id),
+            serde_json::to_string(&runtime.venv_id()).unwrap(),
+        )
+        .unwrap();
+        python
+    }
+
+    /// Write an executable shell fixture (a stand-in for uv / python3).
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// One plugin directory with a manifest plus an optional setup script.
+    fn write_plugin(root: &Path, id: &str, manifest_python: &str, script: Option<&str>) {
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r#"{{"id":"{id}","name":"{id}","version":"1.0.0","capabilities":["tts"],
+                    "python":{manifest_python}}}"#
+            ),
+        )
+        .unwrap();
+        if let Some(script) = script {
+            std::fs::write(dir.join("setup.py"), script).unwrap();
+        }
+        std::fs::write(dir.join("requirements.txt"), "does-not-matter\n").unwrap();
+    }
+
+    #[test]
+    fn venv_interpreter_follows_the_platform_layout() {
+        let data = PathBuf::from("/data");
+        let python = venv_python(&data, "speech");
+        let name = python.file_name().unwrap().to_string_lossy().into_owned();
+        #[cfg(windows)]
+        {
+            assert_eq!(name, "python.exe");
+            assert!(
+                python.ends_with("speech/Scripts/python.exe")
+                    || python.ends_with("speech\\Scripts\\python.exe")
+            );
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(name, "python");
+            assert!(python.ends_with("speech/venv/bin/python"));
+        }
+    }
+
+    /// The bug this guards: a venv that merely *exists* used to count as set
+    /// up, so a dangling interpreter (a Python upgrade) or a venv from the old
+    /// system interpreter was never rebuilt.
+    #[test]
+    fn venv_is_usable_requires_an_interpreter_and_a_matching_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let runtime = system_python("python3");
+
+        assert!(!venv_is_usable(data, "p", &runtime), "no venv at all");
+
+        let python = write_venv(data, "p", &runtime, "#!/bin/sh\nexit 0\n");
+        assert!(venv_is_usable(data, "p", &runtime));
+
+        // A venv built by a *different* runtime (the old system Python) must
+        // read as stale, so it rebuilds from the bundled one.
+        assert!(!venv_is_usable(data, "p", &uv_runtime("/uv", data)));
+
+        // A dangling interpreter (or one without the execute bit) is stale.
+        std::fs::remove_file(&python).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/nonexistent/python", &python).unwrap();
+        #[cfg(windows)]
+        std::fs::write(&python, "").unwrap();
+        assert!(!venv_is_usable(data, "p", &runtime), "dangling interpreter");
+
+        write_venv(data, "p", &runtime, "#!/bin/sh\nexit 0\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(
+                !venv_is_usable(data, "p", &runtime),
+                "an interpreter without +x cannot run"
+            );
+        }
+    }
+
+    /// Every pip failure used to be reported as a network problem. The three
+    /// real shapes get three different, actionable messages.
+    #[test]
+    fn install_failures_are_classified_by_what_actually_failed() {
+        assert_eq!(
+            classify_install_failure("/venv/bin/python: No module named pip"),
+            PYTHON_NO_PIP
+        );
+        assert_eq!(
+            classify_install_failure(
+                "error: Failed to fetch: DNS error: Temporary failure in name resolution"
+            ),
+            PIP_NETWORK
+        );
+        assert_eq!(
+            classify_install_failure(
+                "ERROR: Could not find a version that satisfies the requirement av==19.0.2"
+            ),
+            PIP_OTHER
+        );
+        assert_eq!(classify_install_failure(""), PIP_OTHER, "unknown output");
+    }
+
+    /// The end-to-end fast path with the bundled runtime: no system Python is
+    /// involved at all, requirements install through uv, the setup script's
+    /// NDJSON progress reaches the caller, and the venv is tagged with the
+    /// runtime that built it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_builds_the_venv_from_the_bundled_uv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("plugin-data");
+        let calls = tmp.path().join("uv-calls");
+
+        // A stand-in uv: `python install`, `venv`, and `pip install` all
+        // "succeed", recording what they were asked to do.
+        let uv = tmp.path().join("bin/uv");
+        write_script(
+            &uv,
+            &format!(
+                r#"echo "$@" >> "{calls}"
+if [ "$1" = "--no-config" ]; then shift; fi
+case "$1" in
+  venv)
+    dir=""
+    for arg in "$@"; do dir="$arg"; done
+    mkdir -p "$dir/bin"
+    printf '#!/bin/sh\ncat "$1"\n' > "$dir/bin/python"; chmod +x "$dir/bin/python"
+    printf 'home = /fake\n' > "$dir/pyvenv.cfg"
+    ;;
+esac
+exit 0
+"#,
+                calls = calls.display()
+            ),
+        );
+
+        let plugins = tmp.path().join("plugins");
+        write_plugin(
+            &plugins,
+            "speech",
+            r#"{"requirements":"requirements.txt","setup":"setup.py"}"#,
+            Some("{\"type\":\"progress\",\"message\":\"Downloading a voice\",\"fraction\":0.5}\n{\"type\":\"done\"}\n"),
+        );
+
+        let runtime = uv_runtime(&uv, &data);
+        let manager =
+            PluginManager::with_python(vec![plugins], data.clone(), test_conn(), runtime.clone());
+        manager.set_experimental_features(true);
+
+        let mut events: Vec<String> = Vec::new();
+        manager
+            .set_enabled("speech", true, |event| {
+                if let PluginEvent::Setup { message, .. } = event {
+                    events.push(message);
+                }
+            })
+            .await
+            .expect("setup succeeds with the bundled uv");
+
+        let recorded = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            recorded.contains("python install --no-bin"),
+            "uv must provision the pinned interpreter, got:\n{recorded}"
+        );
+        assert!(
+            recorded.contains("venv --no-project --managed-python --python"),
+            "uv must build the venv, got:\n{recorded}"
+        );
+        assert!(
+            recorded.contains("pip install"),
+            "uv must install the requirements, got:\n{recorded}"
+        );
+        assert!(
+            events.iter().any(|m| m == "Downloading a voice"),
+            "the plugin's own progress reaches the UI, got {events:?}"
+        );
+
+        let marker = std::fs::read_to_string(venv_marker(&data, "speech")).unwrap();
+        assert!(
+            marker.contains("\"provisioner\": \"uv\""),
+            "the venv is tagged with its runtime, got {marker}"
+        );
+        assert!(
+            venv_is_usable(&data, "speech", &runtime),
+            "the venv uv built must read as usable"
+        );
+    }
+
+    /// A venv whose interpreter vanished mid-setup is rebuilt once instead of
+    /// hard-failing — the "stale venv" half of issue #100.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_rebuilds_a_venv_whose_interpreter_disappeared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("plugin-data");
+        let runtime = system_python("python3");
+
+        // Looks usable (interpreter present, +x, right marker) but its shebang
+        // points nowhere, so spawning it fails with ENOENT exactly like a venv
+        // left behind by a removed Python install.
+        write_venv(&data, "speech", &runtime, "#!/nonexistent/interpreter\n");
+
+        // The stand-in python3 rebuilds a working venv when asked.
+        let python = tmp.path().join("bin/python3");
+        write_script(
+            &python,
+            r#"if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  dir="$3"; mkdir -p "$dir/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/bin/python"; chmod +x "$dir/bin/python"
+  printf 'home = /fake\n' > "$dir/pyvenv.cfg"
+fi
+exit 0
+"#,
+        );
+        let runtime = system_python(&python);
+
+        let plugins = tmp.path().join("plugins");
+        write_plugin(
+            &plugins,
+            "speech",
+            r#"{"requirements":"requirements.txt"}"#,
+            None,
+        );
+
+        let manager =
+            PluginManager::with_python(vec![plugins], data.clone(), test_conn(), runtime.clone());
+        manager.set_experimental_features(true);
+
+        manager
+            .set_enabled("speech", true, |_| {})
+            .await
+            .expect("the broken venv is rebuilt rather than reported as a failure");
+
+        assert!(
+            venv_is_usable(&data, "speech", &runtime),
+            "the rebuilt venv must be usable"
+        );
+        let log = std::fs::read_to_string(data.join("speech/setup.log")).unwrap();
+        assert!(
+            log.contains("# python runtime:"),
+            "the log names the runtime that ran setup, got:\n{log}"
+        );
+    }
+
+    /// The repair is bounded: a venv that stays broken fails with a message
+    /// that says so, after exactly one rebuild.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_repairs_once_then_reports_a_damaged_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("plugin-data");
+        // A python3 that always builds the same broken venv.
+        let python = tmp.path().join("bin/python3");
+        let creations = tmp.path().join("creations");
+        write_script(
+            &python,
+            &format!(
+                r#"if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  echo x >> "{creations}"
+  dir="$3"; mkdir -p "$dir/bin"
+  printf '#!/nonexistent/interpreter\n' > "$dir/bin/python"; chmod +x "$dir/bin/python"
+  printf 'home = /fake\n' > "$dir/pyvenv.cfg"
+fi
+exit 0
+"#,
+                creations = creations.display()
+            ),
+        );
+        let runtime = system_python(&python);
+
+        let plugins = tmp.path().join("plugins");
+        write_plugin(
+            &plugins,
+            "speech",
+            r#"{"requirements":"requirements.txt"}"#,
+            None,
+        );
+
+        let manager = PluginManager::with_python(vec![plugins], data, test_conn(), runtime);
+        manager.set_experimental_features(true);
+
+        let err = manager
+            .set_enabled("speech", true, |_| {})
+            .await
+            .expect_err("a permanently broken venv must fail");
+        assert_eq!(err, VENV_DAMAGED);
+        let attempts = std::fs::read_to_string(&creations).unwrap_or_default();
+        assert_eq!(
+            attempts.lines().count(),
+            2,
+            "the venv is rebuilt exactly once, got {attempts:?}"
+        );
+    }
+
+    /// No usable system Python at all: the message names the real fix and never
+    /// mentions the internet (the reported bug's exact complaint).
+    #[tokio::test]
+    async fn setup_without_python_says_so_instead_of_blaming_the_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("plugin-data");
+        let plugins = tmp.path().join("plugins");
+        write_plugin(
+            &plugins,
+            "speech",
+            r#"{"requirements":"requirements.txt"}"#,
+            None,
+        );
+
+        let missing = tmp.path().join("does-not-exist/python3");
+        let manager =
+            PluginManager::with_python(vec![plugins], data, test_conn(), system_python(&missing));
+        manager.set_experimental_features(true);
+
+        let err = manager
+            .set_enabled("speech", true, |_| {})
+            .await
+            .expect_err("no interpreter means no setup");
+        assert_eq!(err, PYTHON_MISSING);
+        assert!(!err.to_lowercase().contains("internet"));
     }
 
     /// The shipped web-search manifest must always deserialize into what the
@@ -1917,9 +2518,8 @@ mod tests {
         .unwrap();
 
         let data_root = tmp.path().join("plugin-data");
-        let venv_python = data_root.join("testcore/venv/bin/python");
-        std::fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
-        std::fs::write(&venv_python, "").unwrap();
+        let runtime = system_python("python3");
+        write_venv(&data_root, "testcore", &runtime, "#!/bin/sh\nexit 0\n");
         let db = test_conn();
         // Explicitly disabled in the persisted record — a core plugin must
         // ignore this, since nothing in the UI ever writes one for it.
@@ -1931,7 +2531,8 @@ mod tests {
             )
             .unwrap();
 
-        let manager = PluginManager::new(vec![tmp.path().join("plugins")], data_root, db);
+        let manager =
+            PluginManager::with_python(vec![tmp.path().join("plugins")], data_root, db, runtime);
 
         assert!(
             manager.list().await.is_empty(),
@@ -1979,6 +2580,11 @@ mod tests {
             manifest: serde_json::from_str(r#"{"id":"x","name":"X"}"#).unwrap(),
             dir: PathBuf::from("/tmp/x"),
         };
-        assert!(is_set_up(&records, &PathBuf::from("/tmp/data"), &p));
+        assert!(is_set_up(
+            &records,
+            &PathBuf::from("/tmp/data"),
+            &p,
+            &system_python("python3")
+        ));
     }
 }

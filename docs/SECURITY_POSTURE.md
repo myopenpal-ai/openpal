@@ -106,6 +106,18 @@ The moment a **second collaborator with write access** joins:
 - **Content-addressed model/classifier caches stay unscoped** (keyed by known
   SHA-256 pins): poisoning them corrupts test inputs, never shipped artifacts;
   scoping them would re-download ~400 MB per PR.
+- **Two third-party binaries are downloaded at staging time, not built here**:
+  `llama-server` (llama.cpp releases) and `uv`
+  (`bundler fetch-python-runtime`, pinned in
+  `crates/core/data/python-runtime.json`). uv is the one that runs *on user
+  machines*, at add-on setup: it verifies the SHA-256 the bundler checked against
+  the release's published `.sha256`, and it installs the interpreter from
+  python-build-standalone, hash-verified against digests embedded in that pinned
+  uv release. Its scope is deliberately narrow — it may only write inside
+  `<app-data>/plugin-data/.python` and the app's own uv cache (every `UV_*` dir
+  is redirected, `--no-config`, and the child environment is scrubbed), so a uv
+  bug or a hostile `uv.toml` in the user's home can't reach the user's Python
+  or `PATH`. See [design/PYTHON_RUNTIME.md](design/PYTHON_RUNTIME.md).
 - **`portable` cache keys stay branch-agnostic, and `portable` now also runs on
   `main`**: tags, a `workflow_dispatch`, a `push` to `main` that touches a
   Rust-cache key input (a dependency or toolchain file), and a twice-weekly

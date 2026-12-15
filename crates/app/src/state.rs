@@ -377,10 +377,16 @@ pub fn finish_unlock(
     let parental_state = openpal_core::parental::load_state(&parental_state_path);
 
     let plugin_dirs = resolve_plugin_dirs(app, &paths.data_dir, paths.portable);
-    let plugins = Arc::new(PluginManager::new(
+    let python = openpal_core::plugin::PythonToolchain::from_env(resolve_python_runtime(
+        app,
+        &paths.data_dir,
+    ));
+    tracing::info!(runtime = %python.describe(), "plugin Python runtime");
+    let plugins = Arc::new(PluginManager::with_python(
         plugin_dirs,
         paths.data_dir.join("plugin-data"),
         app_db.clone(),
+        python,
     ));
     plugins.set_experimental_features(settings.experimental_features);
 
@@ -981,6 +987,71 @@ fn resolve_engine_binary(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+/// The `uv` binary that provisions plugin Pythons, staged the same way as the
+/// engine: packaged -> `<resource dir>/python-runtime/uv[.exe]`, dev ->
+/// `crates/app/resources/python-runtime/uv[.exe]` (see
+/// `bundler fetch-python-runtime`). `None` in a checkout that hasn't staged it,
+/// which falls back to a system `python3` — see
+/// [`PluginManager::with_python`](../openpal_core/plugin/struct.PluginManager.html).
+#[cfg(windows)]
+const UV_BINARY: &str = "uv.exe";
+#[cfg(not(windows))]
+const UV_BINARY: &str = "uv";
+
+/// Where to look for that `uv`, in order. Split out from
+/// [`resolve_python_runtime`] so the ordering is testable without an
+/// `AppHandle`.
+fn python_runtime_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(resource_dir) = resource_dir {
+        candidates.push(resource_dir.join("python-runtime").join(UV_BINARY));
+        candidates.push(
+            resource_dir
+                .join("resources/python-runtime")
+                .join(UV_BINARY),
+        );
+    }
+    #[cfg(debug_assertions)]
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/python-runtime")
+            .join(UV_BINARY),
+    );
+    candidates
+}
+
+/// Bind a found `uv` to the data-dir layout it must use.
+fn uv_runtime_at(uv: PathBuf, data_dir: &Path) -> openpal_core::plugin::UvRuntime {
+    // macOS only: uv unpacks the interpreter with `install_name_tool`, which
+    // triggers the "install the command line developer tools" dialog on a Mac
+    // that has none. The bundler stages a no-op stub for exactly that case.
+    let stub_bin = uv
+        .parent()
+        .map(|dir| dir.join("stub-bin"))
+        .filter(|p| p.is_dir());
+    openpal_core::plugin::UvRuntime {
+        uv,
+        // Both live next to the venvs they serve, inside the writable data
+        // dir — never inside the signed bundle, so moving/updating the .app
+        // can't dangle a venv.
+        python_install_dir: data_dir.join("plugin-data").join(".python"),
+        cache_dir: data_dir.join("uv-cache"),
+        stub_bin,
+        mirror: None,
+    }
+}
+
+fn resolve_python_runtime(
+    app: &AppHandle,
+    data_dir: &Path,
+) -> Option<openpal_core::plugin::UvRuntime> {
+    let resource_dir = app.path().resource_dir().ok();
+    let uv = python_runtime_candidates(resource_dir.as_deref())
+        .into_iter()
+        .find(|p| p.exists())?;
+    Some(uv_runtime_at(uv, data_dir))
+}
+
 /// Directories scanned for plugins (each subfolder with a `plugin.json` is one):
 /// built-in (`<.app>/Contents/Resources/plugins/` packaged, `<repo>/plugins/`
 /// in dev) and the user's own folder under the data dir. Earlier dirs win on id.
@@ -1026,6 +1097,63 @@ mod tests {
             assert!(wants_classifier(os), "{os}");
         }
         assert!(!wants_classifier("android"));
+    }
+
+    /// The bundled `uv` must be found where the bundler staged it, in both the
+    /// packaged layout and a dev checkout — issue #100's whole point is that
+    /// setup never needs a `PATH` Python, so a miss here silently regresses to
+    /// the system-`python3` fallback.
+    #[test]
+    fn python_runtime_is_found_in_packaged_and_dev_layouts() {
+        let resource = Path::new("/Applications/OpenPal.app/Contents/Resources");
+        let candidates = python_runtime_candidates(Some(resource));
+        assert_eq!(
+            candidates[0],
+            resource.join("python-runtime").join(UV_BINARY),
+            "the packaged resource dir must win"
+        );
+        assert_eq!(
+            candidates[1],
+            resource.join("resources/python-runtime").join(UV_BINARY),
+            "dev-style nested resource dir stays as a fallback"
+        );
+        assert!(
+            candidates
+                .last()
+                .unwrap()
+                .ends_with(format!("resources/python-runtime/{UV_BINARY}")),
+            "a debug build also looks inside the app crate, got {candidates:?}"
+        );
+        // No resource dir (a portable/unusual launch) still has the dev path.
+        assert!(!python_runtime_candidates(None).is_empty());
+    }
+
+    /// uv must write only inside app data — the interpreter it installs is
+    /// what every plugin venv `pyvenv.cfg` points at, so a bundled location
+    /// would dangle on the next app update.
+    #[test]
+    fn uv_runtime_keeps_its_state_in_app_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let uv = tmp.path().join("resources/python-runtime").join(UV_BINARY);
+        std::fs::create_dir_all(uv.parent().unwrap()).unwrap();
+        std::fs::write(&uv, b"stub").unwrap();
+        let data = tmp.path().join("app-data");
+
+        let runtime = uv_runtime_at(uv.clone(), &data);
+        assert_eq!(runtime.uv, uv);
+        assert_eq!(runtime.python_install_dir, data.join("plugin-data/.python"));
+        assert_eq!(runtime.cache_dir, data.join("uv-cache"));
+        assert_eq!(
+            runtime.stub_bin, None,
+            "no stub-bin/ staged means no override"
+        );
+
+        std::fs::create_dir_all(uv.parent().unwrap().join("stub-bin")).unwrap();
+        assert_eq!(
+            uv_runtime_at(uv.clone(), &data).stub_bin,
+            Some(uv.parent().unwrap().join("stub-bin")),
+            "the macOS install_name_tool stub is picked up when staged"
+        );
     }
 
     /// `engine_override_binary` reads the process-global `OPENPAL_ENGINE_DIR`,

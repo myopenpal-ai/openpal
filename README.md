@@ -83,6 +83,7 @@ nvm use                                        # Node 22 from .nvmrc
 corepack enable                                # the npm from packageManager
 npm run setup                                  # root + ui, from the committed lockfiles
 cargo run -p openpal-bundler -- fetch-engine   # stage llama-server (one time)
+cargo run -p openpal-bundler -- fetch-python-runtime  # plugins get their own Python (one time)
 npm run dev                                    # tauri dev
 npm run dev:onboarding                         # same, on a throwaway first-run profile
 ```

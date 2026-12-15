@@ -2,7 +2,7 @@
 //! repo root is always one level above this crate's manifest dir — this works
 //! no matter which directory the user runs it from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -51,6 +51,26 @@ pub fn plugins_staging_dir() -> PathBuf {
     repo_root().join("crates/app/resources/plugins")
 }
 
+/// Where the plugin Python runtime is staged: a pinned `uv` binary plus the
+/// `python-runtime.json` provenance file. See `python_runtime`.
+pub fn python_runtime_dir() -> PathBuf {
+    repo_root().join("crates/app/resources/python-runtime")
+}
+
+#[cfg(windows)]
+const PYTHON_RUNTIME_BINARY: &str = "uv.exe";
+#[cfg(not(windows))]
+const PYTHON_RUNTIME_BINARY: &str = "uv";
+
+/// The staged `uv` binary inside a runtime dir (see [`python_runtime_dir`]).
+pub fn python_runtime_binary_in(dir: &Path) -> PathBuf {
+    dir.join(PYTHON_RUNTIME_BINARY)
+}
+
+pub fn python_runtime_binary() -> PathBuf {
+    python_runtime_binary_in(&python_runtime_dir())
+}
+
 /// The curated model catalog the app embeds at compile time. The bundler reads
 /// the same file to resolve `--model <id>` for pre-staged Portable builds.
 pub fn catalog_json() -> PathBuf {
@@ -81,6 +101,10 @@ mod tests {
         assert_eq!(
             plugins_staging_dir(),
             root.join("crates/app/resources/plugins")
+        );
+        assert_eq!(
+            python_runtime_dir(),
+            root.join("crates/app/resources/python-runtime")
         );
         assert_eq!(catalog_json(), root.join("crates/core/data/catalog.json"));
     }

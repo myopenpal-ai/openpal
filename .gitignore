@@ -18,6 +18,11 @@ crates/app/resources/llama/*
 crates/app/resources/plugins/*
 !crates/app/resources/plugins/.gitkeep
 
+# The pinned uv that provisions plugin Pythons, staged by the bundler
+# (re-stage with: cargo run -p openpal-bundler -- fetch-python-runtime)
+crates/app/resources/python-runtime/*
+!crates/app/resources/python-runtime/.gitkeep
+
 # Bundler artifacts
 bundler/out/
 

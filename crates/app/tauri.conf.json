@@ -40,7 +40,8 @@
     ],
     "resources": {
       "resources/llama/": "llama/",
-      "resources/plugins/": "plugins/"
+      "resources/plugins/": "plugins/",
+      "resources/python-runtime/": "python-runtime/"
     },
     "macOS": {
       "minimumSystemVersion": "12.0",

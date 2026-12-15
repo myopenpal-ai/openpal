@@ -127,6 +127,19 @@ pub fn run() -> anyhow::Result<()> {
             .context("could not fetch the engine — the AI can't start without it")?;
     }
 
+    println!("\nPlugin Python runtime:");
+    if paths::python_runtime_binary().exists() {
+        println!(
+            "  ✓ staged: {} ({})",
+            staged_python_runtime_version().unwrap_or_else(|| "unknown version".to_string()),
+            paths::python_runtime_dir().display()
+        );
+    } else {
+        println!("  · not staged — fetching now (add-on setup needs it)…");
+        crate::python_runtime::run(fetch::default_target(), false, None)
+            .context("could not stage the plugin Python runtime")?;
+    }
+
     println!("\nEngine processes:");
     kill_orphaned_engine_processes();
 
@@ -285,6 +298,18 @@ fn staged_engine_tag() -> Option<String> {
     let raw = std::fs::read_to_string(paths::engine_dir().join("engine-version.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
     Some(v["tag"].as_str()?.to_string())
+}
+
+/// `uv <version> (python <minor>)` from the staged runtime's provenance file.
+fn staged_python_runtime_version() -> Option<String> {
+    let raw =
+        std::fs::read_to_string(paths::python_runtime_dir().join("python-runtime.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some(format!(
+        "uv {} (python {})",
+        v["uv"].as_str()?,
+        v["python"].as_str()?
+    ))
 }
 
 #[cfg(test)]

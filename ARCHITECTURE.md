@@ -310,9 +310,9 @@ injected page can steer. Details are in
 `plugins/web-search/` ships `service.py` + `setup_plugin.py` and runs
 through `PluginManager` (`core/plugin.rs`) with the same one-time Python
 setup + managed-sidecar lifecycle every plugin gets: turning it on
-(`set_enabled`) downloads a pinned SearXNG source tarball and `pip install`s
-its deps into the venv — **SearXNG installs and runs itself, no Docker** —
-then starts the service (health `GET /healthz`). (For a while it was a
+(`set_enabled`) downloads a pinned SearXNG source tarball and installs its
+deps into the venv — **SearXNG installs and runs itself, no Docker** — then
+starts the service (health `GET /healthz`). (For a while it was a
 `"core": true` plugin that self-provisioned on the first search, with no
 enable step; it went back to being an add-on when Experimental features
 arrived.)
@@ -334,9 +334,25 @@ start-up cost. Either way the resolved base URL lands in `AgentDeps::search_serv
 directly (CSP forbids it); only Rust does. Cancellation reuses the turn's claim
 on the generation queue (`crates/app/src/generation.rs`).
 Packaging plugins + their venvs into the signed `.app` (PyInstaller /
-inside-out signing) is deferred; in dev the manager builds venvs with
-`python3` (override via `OPENPAL_PYTHON`) — though this plugin (no
-`python.requirements`) needs no venv deps of its own, only SearXNG's.
+inside-out signing) is deferred; the venvs themselves now build from a runtime
+the app owns rather than from the user's machine — see below.
+
+**Every plugin's Python is the app's, not the user's.** Setup needs no system
+`python3`, no `PATH` entry and no `~/.local` write: the app ships a pinned
+[`uv`](https://docs.astral.sh/uv/) (`bundler fetch-python-runtime`), which
+installs a pinned python-build-standalone CPython into
+`<app-data>/plugin-data/.python` and builds every plugin venv from that copy.
+The interpreter deliberately lives in *app data* rather than in the bundle: it
+keeps macOS signing to one extra binary (`uv`, signed inside-out next to
+`llama-server`), needs no `disable-library-validation` entitlement for wheels
+installed at runtime, and survives an app move or update. A venv records what
+built it and is rebuilt when that changes, or when its interpreter is
+unusable — the old `os error 2` ("no `venv/bin/python`") failure and the
+misleading "check your internet connection" message are both gone, and the
+Windows venv layout (`Scripts/python.exe`) is handled. Design, pins and the
+failure matrix: [docs/design/PYTHON_RUNTIME.md](docs/design/PYTHON_RUNTIME.md).
+A checkout that hasn't staged the runtime still falls back to `python3` (or
+`OPENPAL_PYTHON`) so `cargo test` and `npm run dev` keep working.
 
 **Agent tools are Rust-native, not a plugin.** `crates/core::agent`
 (Tauri-free, like the rest of core) lets the model call tools — `run_shell`,

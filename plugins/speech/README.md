@@ -51,6 +51,17 @@ On macOS, step 1 also pulls Piper's shared libraries (`libespeak-ng`,
 > setup (idempotent — it fetches just the missing libs), then **restart the app
 > or toggle Voice off/on in Add-ons** so the service reloads with the change.
 
+## Troubleshooting
+
+**Setup says it couldn't prepare Python.** The app brings its own Python: a
+pinned `uv` ships inside OpenPal and installs the interpreter it needs, so this
+is either the network (the interpreter download) or a damaged private
+environment — turning Voice off and on rebuilds it. You do **not** need to
+install Python yourself; see
+[`../../docs/design/PYTHON_RUNTIME.md`](../../docs/design/PYTHON_RUNTIME.md).
+The exact commands that ran, and their output, are in
+`<app-data>/plugin-data/speech/setup.log`.
+
 ## Development
 
 ```bash
