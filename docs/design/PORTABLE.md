@@ -134,8 +134,8 @@ linux Vulkan ~88 MB (CPU-only ~38 MB).
 | Custom models (HF GGUF + local `.gguf`) | **Keep** | Pure Rust, ~0 MB; *more* valuable in portable. |
 | Documents (PDF via `pdf-extract`, text) | **Keep** | Pure Rust, cross-compiles; works with any model. |
 | Vision images (mmproj) | **Keep but dormant** | No small vision model exists (only Gemma-3-4B = 2.5 GB + 851 MB mmproj, Gemma-licensed). Data-driven → the picker auto-hides with a text-only model; lights up if the user later downloads a vision model. |
-| **Web-search plugin** | **Cut** | Needs host `python3` + first-run `pip` + SearXNG source + optional torch (GBs). Not portable. |
-| **Voice plugin** | **Not shipped built-in** | Same Python problem. Native `cpal/rodio/hound` audio stays compiled; a power user with host Python can drop a plugin into `data/plugins/`. |
+| **Web-search plugin** | **Cut** | Needs a first-run `pip install` (SearXNG source + deps) and a writable Python environment. The Full app provisions one from its bundled `uv` (`docs/design/PYTHON_RUNTIME.md`); the Portable bundle carries neither that runtime nor the plugin sources. Not portable. |
+| **Voice plugin** | **Not shipped built-in** | Same Python story. Native `cpal/rodio/hound` audio stays compiled; a power user with host Python can drop a plugin into `data/plugins/` (the plugin framework falls back to `python3`/`OPENPAL_PYTHON` there). |
 | Plugin framework (`PluginManager`) | **Keep compiled, no built-ins** | Pure Rust, ~0 MB; ship no plugin folders and hide the Plugins tab. |
 | Logging + diagnostics viewer | **Keep** | *Most* valuable here — no installer, no console. |
 | **Encryption (optional password + recovery)** | **Keep — same as Full** | The password model (issue #66) runs identically in portable: password-derived root → items key → per-conversation envelopes. No OS keychain primary slot; the first run creates the password (or the user chooses "continue without a password", in which case nothing is encrypted at rest), `RecoveryUnlock` is the forgotten-password fallback, and logs are encrypted only when a password is set. |

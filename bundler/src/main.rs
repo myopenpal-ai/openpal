@@ -36,6 +36,7 @@ mod node;
 mod paths;
 mod portable;
 mod pubkey;
+mod python_runtime;
 mod signing;
 mod smoke;
 mod stage_plugins;
@@ -75,6 +76,21 @@ enum Command {
         /// `crates/app/resources/llama/` — handy for trying a different
         /// llama.cpp build (e.g. one with newer model-architecture support)
         /// without clobbering the shipped engine.
+        #[arg(long)]
+        dest: Option<PathBuf>,
+    },
+    /// Download the pinned `uv` (from crates/core/data/python-runtime.json)
+    /// and stage it into crates/app/resources/python-runtime/ so the app can
+    /// set plugins up without a system Python (run automatically by `build`).
+    FetchPythonRuntime {
+        /// Target platform for the tool, e.g. "macos-arm64".
+        #[arg(long, default_value = "macos-arm64")]
+        target: String,
+        /// Re-download even if a matching runtime is already staged.
+        #[arg(long)]
+        force: bool,
+        /// Stage into this directory instead of the default
+        /// `crates/app/resources/python-runtime/`.
         #[arg(long)]
         dest: Option<PathBuf>,
     },
@@ -273,6 +289,11 @@ fn main() -> anyhow::Result<()> {
             force,
             dest,
         } => fetch::run(&tag, &target, force, dest.as_deref()),
+        Command::FetchPythonRuntime {
+            target,
+            force,
+            dest,
+        } => python_runtime::run(&target, force, dest.as_deref()),
         Command::StagePlugins => stage_plugins::run(),
         Command::Icon { source_only } => icon::run(source_only),
         Command::Build { debug } => build::run(debug),

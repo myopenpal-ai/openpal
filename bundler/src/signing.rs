@@ -78,9 +78,25 @@ pub fn sign(identity: Option<&str>) -> anyhow::Result<()> {
             }
         }
     }
+    // The plugin Python runtime's `uv` (staged by `fetch-python-runtime`) is
+    // the other executable inside Resources. Tauri's bundler signs the main
+    // binary and `externalBin`s but NOT `bundle.resources`, so an unsigned uv
+    // would fail notarization. It is a single Mach-O (the interpreter uv
+    // installs lives in app data, unsigned by us), which is exactly why the
+    // runtime is shipped this way rather than as a bundled Python tree.
+    let python_dir = app.join("Contents/Resources/python-runtime");
+    if python_dir.is_dir() {
+        for entry in fs::read_dir(&python_dir)?.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "uv" || name == "uv.exe" {
+                nested.push(path);
+            }
+        }
+    }
     nested.sort();
 
-    println!("Signing {} nested engine binaries…", nested.len());
+    println!("Signing {} nested binaries…", nested.len());
     for file in &nested {
         codesign(&identity, file)?;
     }
