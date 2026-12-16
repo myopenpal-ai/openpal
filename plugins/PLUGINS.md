@@ -43,10 +43,15 @@ downloaded sources, generated config, logs) lives in the plugin's **data dir**:
 ```
 <app-data>/plugin-data/<id>/        # OPENPAL_PLUGIN_DATA
     venv/                           # python venv the framework creates
+    venv.json                       # what built it (uv release + interpreter pin)
     service.log                     # service stderr (truncated per start)
     setup.log                       # setup stderr (truncated per run)
     …                               # whatever the plugin writes (e.g. searxng-src/, settings.yml)
+<app-data>/plugin-data/.python/     # the interpreter every venv is built from (§3)
 ```
+
+`venv.json` is how a stale venv is recognised and rebuilt: bumping the pinned uv
+or interpreter (§3) makes every existing venv read as "needs setting up".
 
 Enable state + setup version are persisted in `<app-data>/plugins.json`:
 `{ "<id>": { "enabled": true, "setupVersion": "0.1.0" } }`.
@@ -81,10 +86,37 @@ ignored; all of `python.*` are optional.
 Run when a plugin is enabled and not yet set up for its current `version`
 (idempotent; also the "Retry" path). The framework, in order:
 
-1. Creates the venv if missing: `<basePython> -m venv <data>/venv`.
-2. If `requirements` is set: `<venv>/bin/python -m pip install -r <dir>/<requirements>` (output → `setup.log`).
+1. Creates the venv if missing **or unusable**: `uv python install --no-bin
+   <pinned>` (once per machine), then `uv venv --no-project --managed-python
+   --python <pinned> <data>/venv`.
+2. If `requirements` is set: `uv pip install --python <venv>/bin/python -r
+   <dir>/<requirements>` (output → `setup.log`).
 3. If `setup` is set: runs `<venv>/bin/python <dir>/<setup> --data-dir <data>`
    with cwd = plugin dir and env `OPENPAL_PLUGIN_DATA=<data>`, `PYTHONUNBUFFERED=1`.
+
+**The Python comes from the app, not from the user's machine.** A pinned
+[`uv`](https://docs.astral.sh/uv/) ships inside the app (`bundler
+fetch-python-runtime`) and installs a pinned python-build-standalone CPython
+into `<data-root>/.python` on first use; every plugin venv is built from that
+copy. Nothing reads `PATH`, nothing is written inside the signed bundle, and
+macOS signing/notarization is unchanged. Full rationale, pins and the failure
+matrix: [docs/design/PYTHON_RUNTIME.md](../docs/design/PYTHON_RUNTIME.md).
+
+Resolution order, for dev/CI:
+
+1. `OPENPAL_PYTHON` — a specific interpreter, **dev escape hatch only** (it is
+   never mentioned in a user-facing message);
+2. the bundled uv, when `resources/python-runtime/` is staged;
+3. `python3` from `PATH` — a checkout that hasn't staged the runtime, where
+   setup fails with "OpenPal needs Python 3… Install Python 3 from python.org".
+
+Windows uses the same flow; the interpreter lives at `<venv>/Scripts/python.exe`
+(§4/§5 commands below show the Unix path).
+
+Repair: a venv whose interpreter is missing/not executable — or that was built
+by a different runtime/pin (it records one in `<data>/venv.json`) — is thrown
+away and rebuilt automatically, and a failure that looks like a half-deleted
+venv is retried exactly once before setup gives up with a message that says so.
 
 `setup_plugin.py` writes **newline-delimited JSON progress** to **stdout**
 (stderr is a free log → `setup.log`), flushing each line:
@@ -113,8 +145,9 @@ stopped on disable and on app exit. The service **must** bind only loopback.
 When an enabled, ready, `chat`-capable plugin exists, a chat turn is routed to
 its `chat` script instead of the plain engine. The framework runs
 `<venv>/bin/python <dir>/<chat> --data-dir <data>` (cwd = plugin dir, env as
-above), writes **one JSON request** to stdin, and reads **NDJSON events** from
-stdout (stderr → a per-turn log). Request:
+above; Windows resolves `<venv>/Scripts/python.exe`), writes **one JSON
+request** to stdin, and reads **NDJSON events** from stdout (stderr → a
+per-turn log). Request:
 
 ```jsonc
 {

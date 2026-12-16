@@ -1,5 +1,7 @@
 # OpenPal Voice plugin — runtime dependencies installed into the plugin venv
-# during setup (PLUGINS.md §3). Deliberately small:
+# during setup (PLUGINS.md §3). `uv pip install`s these into a private venv built
+# from the app's own pinned interpreter (docs/design/PYTHON_RUNTIME.md), so no
+# system Python is involved. Deliberately small:
 #
 #   * faster-whisper  — speech-to-text (VTT). CTranslate2 under the hood; ships
 #     prebuilt wheels for macOS arm64/x64, Linux and Windows, so `pip install`

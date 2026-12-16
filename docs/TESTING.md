@@ -225,12 +225,12 @@ Highest-value first:
    the real-binary `#[ignore]`d test. A fake `/health` HTTP server standing in
    for llama-server (the actual spawned "child" can be a no-op placeholder
    process) would cover this without needing the real binary.
-4. **`plugin.rs::run_setup`/`start_service`** — the venv-creation → pip
-   install → setup-script → service-health-poll pipeline, and the
-   `SetupState`/`ServiceState` transitions it drives, have zero coverage from
-   any test that spawns even a fake process. A tiny fixture script standing
-   in for `python3` (or `OPENPAL_PYTHON` pointed at a shell script) would
-   close this.
+4. **`plugin.rs::start_service`**'s health-poll loop — the venv-creation →
+   requirements → setup-script half of `run_setup` now has fixture-script
+   coverage (fake `uv`/`python3` shells in `plugin.rs`'s tests, plus the real
+   interpreter in `python_runtime_e2e.rs`), but the
+   service spawn → health-poll → `ServiceState` transitions still need a real
+   or fake loopback server to be exercised.
 5. **`crates/relay` is in no CI job.** It has unit tests in `rate_limit.rs`,
    `routes.rs` and `store.rs`, but `ci.yml`'s matrix stops at
    `openpal-sync-protocol`, so a PR never runs them. `cargo test --workspace`

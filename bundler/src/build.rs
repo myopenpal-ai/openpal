@@ -4,6 +4,9 @@
 //! 1. Preconditions (fail with the exact fix command):
 //!    - engine staged (paths::engine_binary().exists()) → "run: cargo run -p
 //!      openpal-bundler -- fetch-engine"
+//!    - plugin Python runtime staged (paths::python_runtime_binary().exists())
+//!      → "run: cargo run -p openpal-bundler -- fetch-python-runtime" (a
+//!      packaged app must never fall back to asking the user for Python 3)
 //!    - icons exist (crates/app/icons/icon.icns) → "run: ... -- icon"
 //!    - repo-root node_modules exists → "run: npm install"
 //!    - ui/node_modules exists → "run: npm --prefix ui install"
@@ -28,6 +31,12 @@ pub fn run(debug: bool) -> anyhow::Result<()> {
 
     if !paths::engine_binary().exists() {
         bail!("engine is not staged — run: cargo run -p openpal-bundler -- fetch-engine");
+    }
+    if !paths::python_runtime_binary().exists() {
+        bail!(
+            "the plugin Python runtime is not staged — run: \
+             cargo run -p openpal-bundler -- fetch-python-runtime"
+        );
     }
     if !root.join("crates/app/icons/icon.icns").exists() {
         bail!("app icons are missing — run: cargo run -p openpal-bundler -- icon");
