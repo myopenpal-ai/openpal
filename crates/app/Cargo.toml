@@ -42,6 +42,16 @@ rand = "0.10"
 # resolves there. A second features list here, even one meant to mirror it,
 # is how vendored OpenSSL could silently land on macOS too.
 rusqlite = "0.43.0"
+# Dictation is a WebSocket (plugins/speech/PROTOCOL.md): raw PCM up, JSON events
+# down. reqwest cannot speak WS, and the async client needs a Sink/Stream, which
+# is `futures-util` (already in the lock through openpal-core) — so this adds one
+# crate tree, not two. Both are pure Rust with no native surface, so they stay
+# cross-target: the dictation command compiles for Android/iOS too (Voice is a
+# runtime gap there, and only the microphone in src/audio.rs is desktop-gated
+# via audio_mobile.rs) — moving them under the desktop-only cfg below broke the
+# Android clippy job.
+tokio-tungstenite = "0.30"
+futures-util = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -79,13 +89,6 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 # link the same native ALSA lib on Linux, which Cargo rejects (`links` conflict).
 cpal = "0.18"
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3"] }
-
-# Dictation is a WebSocket (plugins/speech/PROTOCOL.md): raw PCM up, JSON events
-# down. reqwest cannot speak WS, and the async client needs a Sink/Stream, which
-# is `futures-util` (already in the lock through openpal-core) — so this adds one
-# crate tree, not two.
-tokio-tungstenite = "0.30"
-futures-util = { workspace = true }
 
 # OS-native notifications on Linux (src/notify/freedesktop.rs, D-Bus through
 # zbus) and on macOS outside an app bundle (src/notify/macos_dev.rs, the legacy
