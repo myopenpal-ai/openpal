@@ -24,6 +24,7 @@ import type {
   ConversationMeta,
   ConversationSearchResult,
   DeviceSummary,
+  DictationEvent,
   DiscoveredHost,
   DiskSpeedInfo,
   DownloadEvent,
@@ -427,8 +428,8 @@ export const api = {
 
   // Voice (the speech plugin). Audio capture/playback happen natively in Rust;
   // these just trigger and stop them. `speakText` resolves when playback
-  // finishes (or `stopSpeaking` cuts it short); `transcribeSpeech` records until
-  // `stopDictation`, then resolves with the recognized text.
+  // finishes (or `stopSpeaking` cuts it short); `transcribeSpeech` streams a
+  // dictation (see its own doc comment).
   /** Read text aloud (TTV). Resolves when playback ends or is stopped. */
   speakText: (text: string) => invoke<void>("speak_text", { text }),
   stopSpeaking: () => invoke<void>("stop_speaking"),
@@ -440,8 +441,15 @@ export const api = {
   /** Play a voice's preview sample (a VoiceInfo.previewUrl). Resolves when the
    * sample finishes or `stopSpeaking` cuts it. Works for not-installed voices. */
   previewVoice: (url: string) => invoke<void>("preview_voice", { url }),
-  /** Record + transcribe speech (VTT). Resolves with the recognized text. */
-  transcribeSpeech: () => invoke<string>("transcribe_speech"),
+  /** Record + transcribe speech (VTT), streamed: `onEvent` receives a live
+   * level, volatile `partial` hypotheses and one `final` per finished phrase
+   * while the user talks. Resolves with the whole transcript once the session
+   * ends (the stop button, or the plugin's silence auto-finish). */
+  transcribeSpeech: (onEvent: (e: DictationEvent) => void) => {
+    const channel = new Channel<DictationEvent>();
+    channel.onmessage = onEvent;
+    return invoke<string>("transcribe_speech", { onEvent: channel });
+  },
   stopDictation: () => invoke<void>("stop_dictation"),
 
   // Plugins

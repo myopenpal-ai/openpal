@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # --- defaults (overridable via env, mostly for development) ----------------
 
@@ -131,6 +131,7 @@ class Config:
     data_dir: str
     whisper_model: str = DEFAULT_WHISPER_MODEL
     voice: str = DEFAULT_VOICE
+    stream: "StreamSettings" = field(default_factory=lambda: StreamSettings())
 
     @property
     def whisper_dir(self) -> str:
@@ -168,3 +169,76 @@ def config_from_env(data_dir: str | None = None) -> Config:
     if not data_dir:
         raise RuntimeError("no --data-dir / OPENPAL_PLUGIN_DATA")
     return Config(data_dir=data_dir)
+
+
+# ---------------------------------------------------------------------------
+# Dictation (streaming STT) tuning
+# ---------------------------------------------------------------------------
+#
+# Every value is overridable through OPENPAL_STT_<NAME> for development and for
+# the `replay` CLI, so a transcript can be tuned offline (`python -m
+# openpal_speech replay file.wav --print-partials`) without touching the app.
+# The defaults are the ones measured on Apple Silicon with `base` int8: a 500 ms
+# partial cadence holds up to a 12 s window (RTF 0.03-0.14), and 500 ms of
+# silence is short enough to feel responsive without chopping mid-word.
+
+
+def _env(name: str, default):
+    raw = os.environ.get("OPENPAL_STT_" + name.upper())
+    if raw is None or raw == "":
+        return default
+    try:
+        if isinstance(default, bool):
+            return raw.strip().lower() in {"1", "true", "yes", "on"}
+        if isinstance(default, int):
+            return int(raw)
+        if isinstance(default, float):
+            return float(raw)
+    except ValueError:
+        return default
+    return raw
+
+
+@dataclass
+class StreamSettings:
+    """How one dictation session segments, decodes and gives up."""
+
+    # "auto" lets Whisper detect; the app normally sends its own UI language.
+    language: str = _env("language", "auto")
+
+    # --- partials ---------------------------------------------------------
+    partial_interval_ms: int = _env("partial_interval_ms", 500)
+    partial_window_s: float = _env("partial_window_s", 12.0)
+    partial_beam_size: int = _env("partial_beam_size", 1)
+    # Below this much audio an open segment is not worth a first partial.
+    partial_min_s: float = _env("partial_min_s", 0.6)
+
+    # --- segmentation -----------------------------------------------------
+    min_silence_ms: int = _env("min_silence_ms", 500)
+    # A segment is cut here even with no pause in it, and the cut is what makes
+    # a long monologue safe: partials compare two hypotheses over the *same*
+    # growing window, so the window (`partial_window_s`) and this cap must agree
+    # — otherwise a slid window would make the live preview repeat words.
+    # Twelve seconds is also how often, at worst, a final lands in the draft.
+    max_segment_s: float = _env("max_segment_s", 12.0)
+    preroll_ms: int = _env("preroll_ms", 200)
+    min_speech_ms: int = _env("min_speech_ms", 250)
+    final_beam_size: int = _env("final_beam_size", 5)
+
+    # --- session limits ---------------------------------------------------
+    # Finish by ourselves after this much silence (0 disables auto-finish).
+    auto_stop_ms: int = _env("auto_stop_ms", 10_000)
+    max_session_s: float = _env("max_session_s", 300.0)
+
+    # --- detection and filters -------------------------------------------
+    vad: str = _env("vad", "silero")  # silero | energy | off
+    vad_threshold: float = _env("vad_threshold", 0.5)
+    min_avg_logprob: float = _env("min_avg_logprob", -1.0)
+    max_no_speech: float = _env("max_no_speech", 0.6)
+    # Words the model should expect (names, jargon); empty means none.
+    hotwords: str = _env("hotwords", "")
+
+    # --- transport --------------------------------------------------------
+    # A second client gets "busy": OpenPal has one composer and one CPU.
+    max_sessions: int = 1
+

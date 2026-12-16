@@ -4,8 +4,10 @@
 //! The webview can't do this itself: its locked CSP forbids reaching the
 //! plugin's loopback service, and opening the microphone from the webview is
 //! unreliable across platforms. So the Voice plugin's audio crosses the IPC
-//! boundary as bytes — recorded WAV up to `/transcribe`, synthesized WAV back
-//! from `/speak` — and the actual device I/O happens here.
+//! boundary as bytes: dictation streams raw mono PCM frames over the plugin's
+//! WebSocket and gets transcript events back (`plugins/speech/PROTOCOL.md`),
+//! "read aloud" sends a synthesis request and plays the WAV it gets back, and
+//! the actual device I/O happens here.
 //!
 //! Both cpal's `Stream` and rodio's `MixerDeviceSink` (which owns a `cpal::Stream`)
 //! are `!Send`, so neither may live in `AppState`. Recording runs to completion on
@@ -25,111 +27,176 @@ use cpal::SampleFormat;
 const MIC_FAIL: &str = "Couldn't start recording from the microphone. Please try again.";
 
 // ---------------------------------------------------------------------------
-// Recording: microphone -> 16-bit PCM WAV bytes
+// Recording: microphone -> 16-bit PCM
 // ---------------------------------------------------------------------------
 
-/// Capture from the default input device until `stop` is set (or `max_secs`
-/// elapses), returning the audio as a 16-bit PCM WAV. **Blocking** — call from
-/// `spawn_blocking`. cpal's `Stream` never leaves this function, so its
-/// `!Send`-ness is fine here.
-pub fn record_wav(stop: Arc<AtomicBool>, max_secs: u64) -> Result<Vec<u8>, String> {
-    let host = cpal::default_host();
-    let device = host.default_input_device().ok_or_else(|| {
-        "No microphone was found. Check your sound input settings and try again.".to_string()
-    })?;
-    let supported = device.default_input_config().map_err(|e| {
-        tracing::warn!("cpal default input config: {e}");
-        "Couldn't open the microphone. Make sure OpenPal is allowed to use it in System \
-         Settings → Privacy & Security → Microphone."
-            .to_string()
-    })?;
+/// One open, playing microphone. The captured samples are interleaved at the
+/// device's own rate, as the device reports them; `record_wav`/`record_pcm`
+/// shape them into what their caller wants.
+struct Capture {
+    stream: cpal::Stream,
+    samples: Arc<Mutex<Vec<i16>>>,
+    sample_rate: u32,
+    channels: u16,
+}
 
-    let sample_rate = supported.sample_rate();
-    let channels = supported.channels();
-    let cfg: cpal::StreamConfig = supported.into();
-    let samples: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
-    let err_fn = |e| tracing::warn!("cpal input stream error: {e}");
+impl Capture {
+    fn open() -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = host.default_input_device().ok_or_else(|| {
+            "No microphone was found. Check your sound input settings and try again.".to_string()
+        })?;
+        let supported = device.default_input_config().map_err(|e| {
+            tracing::warn!("cpal default input config: {e}");
+            "Couldn't open the microphone. Make sure OpenPal is allowed to use it in System \
+             Settings → Privacy & Security → Microphone."
+                .to_string()
+        })?;
 
-    let stream = {
-        let samples = samples.clone();
-        match supported.sample_format() {
-            SampleFormat::F32 => device.build_input_stream(
-                cfg,
-                move |data: &[f32], _: &_| {
-                    let mut buf = samples.lock().unwrap();
-                    buf.extend(data.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16));
-                },
-                err_fn,
-                None,
-            ),
-            SampleFormat::I16 => device.build_input_stream(
-                cfg,
-                move |data: &[i16], _: &_| samples.lock().unwrap().extend_from_slice(data),
-                err_fn,
-                None,
-            ),
-            SampleFormat::U16 => device.build_input_stream(
-                cfg,
-                move |data: &[u16], _: &_| {
-                    let mut buf = samples.lock().unwrap();
-                    buf.extend(data.iter().map(|&x| (x as i32 - 32_768) as i16));
-                },
-                err_fn,
-                None,
-            ),
-            other => return Err(format!("unsupported microphone sample format: {other:?}")),
+        let sample_rate = supported.sample_rate();
+        let channels = supported.channels();
+        let cfg: cpal::StreamConfig = supported.into();
+        let samples: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
+        let err_fn = |e| tracing::warn!("cpal input stream error: {e}");
+
+        let stream = {
+            let samples = samples.clone();
+            match supported.sample_format() {
+                SampleFormat::F32 => device.build_input_stream(
+                    cfg,
+                    move |data: &[f32], _: &_| {
+                        let mut buf = samples.lock().unwrap();
+                        buf.extend(data.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16));
+                    },
+                    err_fn,
+                    None,
+                ),
+                SampleFormat::I16 => device.build_input_stream(
+                    cfg,
+                    move |data: &[i16], _: &_| samples.lock().unwrap().extend_from_slice(data),
+                    err_fn,
+                    None,
+                ),
+                SampleFormat::U16 => device.build_input_stream(
+                    cfg,
+                    move |data: &[u16], _: &_| {
+                        let mut buf = samples.lock().unwrap();
+                        buf.extend(data.iter().map(|&x| (x as i32 - 32_768) as i16));
+                    },
+                    err_fn,
+                    None,
+                ),
+                other => return Err(format!("unsupported microphone sample format: {other:?}")),
+            }
         }
-    }
-    .map_err(|e| {
-        tracing::warn!("cpal build input stream: {e}");
-        MIC_FAIL.to_string()
-    })?;
+        .map_err(|e| {
+            tracing::warn!("cpal build input stream: {e}");
+            MIC_FAIL.to_string()
+        })?;
 
-    stream.play().map_err(|e| {
-        tracing::warn!("cpal stream play: {e}");
-        MIC_FAIL.to_string()
-    })?;
+        stream.play().map_err(|e| {
+            tracing::warn!("cpal stream play: {e}");
+            MIC_FAIL.to_string()
+        })?;
+
+        Ok(Self {
+            stream,
+            samples,
+            sample_rate,
+            channels,
+        })
+    }
+}
+
+/// How much audio one dictation frame carries. The service segments on its own
+/// schedule, so this only bounds the added latency and the per-message overhead;
+/// 100 ms is small enough that the level meter and the VAD feel live.
+const PCM_FRAME_MS: u32 = 100;
+
+/// Capture from the default input device and stream it to `tx` as mono 16-bit
+/// PCM, one ~100 ms frame per message, until `stop` is set (or `max_secs`
+/// elapses). **Blocking** — call from `spawn_blocking`.
+///
+/// The device's own rate and channel count are reported through `format` as
+/// soon as the microphone is open, because the dictation handshake (which tells
+/// the service how to read those bytes) cannot be sent before that is known,
+/// and opening the device is exactly what fails when the user hasn't granted
+/// microphone access. Frames never arrive before `format` does.
+pub fn record_pcm(
+    stop: Arc<AtomicBool>,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    format: tokio::sync::oneshot::Sender<(u32, u16)>,
+    max_secs: u64,
+) -> Result<(), String> {
+    let capture = Capture::open()?;
+    let Capture {
+        stream,
+        samples,
+        sample_rate,
+        channels,
+    } = capture;
+    let _ = format.send((sample_rate, channels));
+
+    let frame = (sample_rate / 1000 * PCM_FRAME_MS) as usize;
+    let mut mono: Vec<i16> = Vec::with_capacity(frame * 2);
+    let mut sent = 0usize;
 
     let deadline = Instant::now() + Duration::from_secs(max_secs);
     while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
+        downmix(&samples, channels, &mut mono);
+        while mono.len() >= frame {
+            let chunk: Vec<i16> = mono.drain(..frame).collect();
+            // `try_send`: if the socket is behind, dropping a frame is better
+            // than stalling the microphone (and the service resamples and
+            // segments anyway, so nothing structural breaks).
+            if tx.try_send(pcm_bytes(&chunk)).is_err() {
+                tracing::debug!("audio: dictation frame dropped (socket busy)");
+            }
+            sent += 1;
+        }
     }
     drop(stream); // stop capture
 
-    let buf = samples.lock().unwrap();
-    tracing::debug!(
-        samples = buf.len(),
-        sample_rate,
-        channels,
-        "audio: microphone capture finished"
-    );
-    encode_wav(&buf, channels, sample_rate)
-}
-
-fn encode_wav(samples: &[i16], channels: u16, sample_rate: u32) -> Result<Vec<u8>, String> {
-    let spec = hound::WavSpec {
-        channels,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut writer =
-            hound::WavWriter::new(&mut cursor, spec).map_err(|e| internal(e, "wav writer"))?;
-        for &s in samples {
-            writer
-                .write_sample(s)
-                .map_err(|e| internal(e, "wav sample"))?;
-        }
-        writer.finalize().map_err(|e| internal(e, "wav finalize"))?;
+    // Whatever is left is a partial frame; still speech.
+    downmix(&samples, channels, &mut mono);
+    if !mono.is_empty() {
+        let tail = std::mem::take(&mut mono);
+        let _ = tx.try_send(pcm_bytes(&tail));
+        sent += 1;
     }
-    Ok(cursor.into_inner())
+    tracing::debug!(
+        frames = sent,
+        sample_rate,
+        channels,
+        "audio: dictation capture finished"
+    );
+    Ok(())
 }
 
-fn internal(e: impl std::fmt::Display, ctx: &str) -> String {
-    tracing::error!("audio {ctx}: {e}");
-    "Something went wrong while handling audio. Please try again.".to_string()
+/// Move everything captured so far into `mono`, averaging channels down to one.
+fn downmix(samples: &Arc<Mutex<Vec<i16>>>, channels: u16, mono: &mut Vec<i16>) {
+    let mut raw = samples.lock().unwrap();
+    if raw.is_empty() {
+        return;
+    }
+    let channels = channels.max(1) as usize;
+    // A trailing partial frame (the device hands us whole frames, but the
+    // drain can land mid-frame) stays for the next call.
+    let whole = raw.len() - raw.len() % channels;
+    mono.extend(raw[..whole].chunks_exact(channels).map(|frame| {
+        let sum: i32 = frame.iter().map(|&s| s as i32).sum();
+        (sum / channels as i32) as i16
+    }));
+    raw.drain(..whole);
+}
+
+fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

@@ -2986,6 +2986,74 @@
   box-shadow: var(--shadow-card), var(--shadow-glow), 0 0 0 3px var(--focus-ring);
 }
 
+/* Live dictation preview, under the composer box: the open segment's
+   hypothesis, with the words two decodes agreed on solid and the still-
+   changing tail dimmed, plus a small input meter. It sits outside `.composer`
+   (so it never looks like part of the message being typed) and only exists
+   while the microphone is on. */
+.composer-dictation {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px dashed var(--accent-line);
+  border-radius: var(--radius-m);
+  background: var(--glass-bg);
+  animation: composer-dictation-in 0.18s ease-out;
+}
+
+@keyframes composer-dictation-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+/* One bar per factor, so the meter reads as a level rather than a single bar
+   that grows: `scaleY` comes from the event's RMS in ChatView. */
+.composer-dictation-meter {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.composer-dictation-meter span {
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleY(0.12);
+  transition: transform 0.1s ease-out;
+}
+
+.composer-dictation-text {
+  margin: 0;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.composer-dictation-stable {
+  color: var(--ink);
+}
+
+/* Volatile words: same text, visibly less certain (no animation — it changes
+   on its own several times a second already). */
+.composer-dictation-volatile {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+
+.composer-dictation-idle {
+  color: var(--ink-soft);
+}
+
 /* The input line: attach + web-search buttons, the textarea, and send. */
 .composer-row {
   display: flex;

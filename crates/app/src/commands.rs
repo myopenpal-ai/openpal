@@ -28,10 +28,11 @@ use openpal_core::remote::{PairedDeviceInfo, PairingEvent, RemoteAccessStatusInf
 use openpal_core::types::{
     AppLockPinCheckResult, AppLockState, AppLockStatusView, Artifact, Attachment, AttachmentKind,
     ChatBackend, ChatEvent, ChatMessage, Conversation, ConversationMeta, ConversationSearchResult,
-    DiskSpeedInfo, DownloadEvent, EngineConfig, EngineStatus, HfListing, HfModelDetails,
-    HfQuantOption, HfQuantPicker, HfSearchPage, HfSearchQuery, ModelInfo, ModelSource, ModelSpec,
-    ModelStatus, ParentalConfigInput, ParentalSettingsView, ParentalStatus, PinCheckResult,
-    Project, RiskSignal, SamplingParams, Settings, Skill, SystemReport, TaskType, VoiceInfo,
+    DictationEvent, DiskSpeedInfo, DownloadEvent, EngineConfig, EngineStatus, HfListing,
+    HfModelDetails, HfQuantOption, HfQuantPicker, HfSearchPage, HfSearchQuery, ModelInfo,
+    ModelSource, ModelSpec, ModelStatus, ParentalConfigInput, ParentalSettingsView, ParentalStatus,
+    PinCheckResult, Project, RiskSignal, SamplingParams, Settings, Skill, SystemReport, TaskType,
+    VoiceInfo,
 };
 use openpal_core::{
     custom, disk_speed, download, huggingface, projects, prompt_enhancer, selection, skills, store,
@@ -3382,11 +3383,104 @@ pub async fn stop_speaking(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Record from the microphone until `stop_dictation` is called (or a 60s safety
-/// cap), transcribe it with the enabled Voice (`stt`) plugin, and return the
-/// text for the composer to insert.
+/// How long a dictation may sit in silence before the service finishes it on
+/// its own — long enough to think mid-sentence, short enough that a forgotten
+/// recording never keeps the microphone open.
+const DICTATION_SILENCE_MS: u32 = 10_000;
+/// Hard cap on one dictation, as a backstop against a stuck stop button (and
+/// the service's own `max_session_s`).
+const DICTATION_MAX_SECS: u64 = 60;
+
+/// The plugin's wire format (`plugins/speech/PROTOCOL.md`), mapped onto the
+/// camelCase [`DictationEvent`] the UI sees.
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum DictationWire {
+    Ready {
+        model: String,
+        language: String,
+        sample_rate: u32,
+    },
+    Vad {
+        speech: bool,
+        level: f32,
+    },
+    Partial {
+        text: String,
+        #[serde(default)]
+        stable: u32,
+    },
+    Final {
+        seg: u32,
+        text: String,
+    },
+    Done {
+        reason: String,
+        #[serde(default)]
+        text: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl DictationWire {
+    fn into_event(self) -> DictationEvent {
+        use DictationEvent as E;
+        match self {
+            Self::Ready {
+                model,
+                language,
+                sample_rate,
+            } => E::Ready {
+                model,
+                language,
+                sample_rate,
+            },
+            Self::Vad { speech, level } => E::Vad { speech, level },
+            Self::Partial { text, stable } => E::Partial { text, stable },
+            Self::Final { seg, text } => E::Final { seg, text },
+            Self::Done { reason, text } => E::Done { reason, text },
+            Self::Error { message } => E::Error { message },
+        }
+    }
+}
+
+/// What to report when the recorder ended without the service saying anything:
+/// its own error when it has one (no microphone, permission denied), otherwise
+/// the generic "try again".
+fn recorder_error(joined: Result<Result<(), String>, tokio::task::JoinError>) -> String {
+    const FAIL: &str = "Couldn't start recording from the microphone. Please try again.";
+    match joined {
+        Ok(Ok(())) => FAIL.to_string(),
+        Ok(Err(message)) => message,
+        Err(e) => {
+            tracing::warn!("dictation recorder: {e}");
+            FAIL.to_string()
+        }
+    }
+}
+
+/// Stream the microphone to the enabled Voice (`stt`) plugin and type what it
+/// hears.
+///
+/// The plugin does the segmenting: this command sends raw mono PCM frames over
+/// its WebSocket and forwards every event it sends back — a live input level, a
+/// volatile hypothesis for the open segment, and one `final` per finished
+/// phrase — so the composer can show text while the user is still talking. Only
+/// the finals are inserted into the draft; the returned transcript is the
+/// service's whole-transcript view, for callers that want it in one piece.
+///
+/// Ends when `stop_dictation` is called, when the service auto-finishes after
+/// [`DICTATION_SILENCE_MS`] of silence, or at `max_session_s`.
 #[tauri::command]
-pub async fn transcribe_speech(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn transcribe_speech(
+    state: State<'_, AppState>,
+    on_event: Channel<DictationEvent>,
+) -> Result<String, String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
     let Some(id) = state.plugins.active_service_plugin("stt").await else {
         return Err("Turn on Voice in Add-ons to type by talking.".to_string());
     };
@@ -3394,49 +3488,183 @@ pub async fn transcribe_speech(state: State<'_, AppState>) -> Result<String, Str
         state.plugins.ensure_service(&id).await?.ok_or_else(|| {
             "Voice isn't ready yet. Open Add-ons to check it's set up.".to_string()
         })?;
+    let unreachable = || {
+        "Couldn't reach the voice-typing service. Try turning Voice off and on in Add-ons."
+            .to_string()
+    };
 
-    tracing::info!(plugin = %id, "stt: recording from microphone");
+    // Dictation runs on its own loopback port, advertised on the health port
+    // (PROTOCOL.md: the HTTP API and the WebSocket can't share one listener).
+    #[derive(serde::Deserialize)]
+    struct StreamPort {
+        port: u16,
+    }
+    let stream_port: u16 = {
+        let resp = state
+            .http
+            .get(format!("http://127.0.0.1:{port}/stream-port"))
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::warn!("stt stream-port request failed: {e}");
+                unreachable()
+            })?;
+        if !resp.status().is_success() {
+            tracing::warn!("stt service returned {} for /stream-port", resp.status());
+            return Err("Voice isn't ready yet. Open Add-ons to check it's set up.".to_string());
+        }
+        resp.json::<StreamPort>().await.map_err(internal)?.port
+    };
 
-    // Record (cancellable via stop_dictation flipping this flag).
+    let (mut sink, mut source) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{stream_port}/ws/stream"))
+            .await
+            .map_err(|e| {
+                tracing::warn!("stt websocket connect failed: {e}");
+                unreachable()
+            })?
+            .0
+            .split();
+
+    // The app's own language rather than Whisper's auto-detect: on the short
+    // windows a partial uses, detection is the least reliable part of the
+    // pipeline, and OpenPal ships exactly two UI languages.
+    let language = {
+        let settings = state.settings.lock().await;
+        if settings.language.chars().count() == 2 {
+            settings.language.clone()
+        } else {
+            "auto".to_string()
+        }
+    };
+
+    // Capture streams frames through this channel; `format` reports the
+    // device's real rate, which the handshake below must carry.
+    let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    let (format_tx, format_rx) = tokio::sync::oneshot::channel::<(u32, u16)>();
     let stop = Arc::new(AtomicBool::new(false));
     *state.dictation_stop.lock().await = Some(stop.clone());
-    let recorded = tokio::task::spawn_blocking(move || crate::audio::record_wav(stop, 60))
-        .await
-        .map_err(internal)?;
+    let recording = stop.clone();
+    let recorder = tokio::task::spawn_blocking(move || {
+        crate::audio::record_pcm(recording, audio_tx, format_tx, DICTATION_MAX_SECS)
+    });
+
+    let (rate, _channels) = match format_rx.await {
+        Ok(format) => format,
+        Err(_) => {
+            // The microphone never opened: failing here (and reporting the
+            // recorder's own message) is what tells the user to grant access.
+            let joined = recorder.await;
+            *state.dictation_stop.lock().await = None;
+            let _ = sink.close().await;
+            return Err(recorder_error(joined));
+        }
+    };
+
+    tracing::info!(plugin = %id, rate, language = %language, "stt: dictation started");
+
+    let hello = serde_json::json!({
+        "type": "start",
+        // Mono s16le: `record_pcm` downmixes and the service resamples.
+        "sample_rate": rate,
+        "channels": 1,
+        "format": "pcm_s16le",
+        "language": language,
+        "auto_stop_ms": DICTATION_SILENCE_MS,
+    });
+    if let Err(e) = sink.send(Message::Text(hello.to_string().into())).await {
+        tracing::warn!("stt handshake failed: {e}");
+        stop.store(true, Ordering::SeqCst);
+        let _ = recorder.await;
+        *state.dictation_stop.lock().await = None;
+        return Err(unreachable());
+    }
+
+    let mut transcript: Option<String> = None;
+    let mut failure: Option<String> = None;
+    let mut recording_done = false;
+
+    loop {
+        tokio::select! {
+            frame = audio_rx.recv(), if !recording_done => {
+                match frame {
+                    Some(bytes) => {
+                        if let Err(e) = sink.send(Message::Binary(bytes.into())).await {
+                            tracing::warn!("stt frame send failed: {e}");
+                            break;
+                        }
+                    }
+                    None => {
+                        // Capture ended (the stop button, or the cap): ask the
+                        // service to close the open segment and finish, then
+                        // keep reading until it says `done`.
+                        recording_done = true;
+                        let stop_msg = serde_json::json!({"type": "stop"}).to_string();
+                        if let Err(e) = sink.send(Message::Text(stop_msg.into())).await {
+                            tracing::warn!("stt stop message failed: {e}");
+                            break;
+                        }
+                    }
+                }
+            }
+            message = source.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        // A `type` this build doesn't know (a newer plugin) fails
+                        // to deserialize and is skipped: it must never abort a
+                        // dictation that is otherwise working.
+                        let Ok(wire) = serde_json::from_str::<DictationWire>(&text) else {
+                            tracing::debug!("stt: ignoring an unknown event");
+                            continue;
+                        };
+                        let event = wire.into_event();
+                        let terminal = match &event {
+                            DictationEvent::Done { text, .. } => {
+                                transcript = Some(text.clone());
+                                true
+                            }
+                            DictationEvent::Error { message } => {
+                                failure = Some(message.clone());
+                                true
+                            }
+                            _ => false,
+                        };
+                        let _ = on_event.send(event);
+                        if terminal {
+                            break;
+                        }
+                    }
+                    // Pings/pongs are invisible here, and the service sends no
+                    // binary payloads; only an error or a close ends the loop.
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => {
+                        tracing::warn!("stt websocket error: {e}");
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = sink.close().await;
+    let joined = recorder.await;
     *state.dictation_stop.lock().await = None;
-    let wav = recorded?;
 
-    // A bare WAV header (~44 bytes) means nothing was captured — nothing to say.
-    if wav.len() <= 64 {
-        tracing::debug!("stt: no speech captured");
-        return Ok(String::new());
+    if let Some(message) = failure {
+        return Err(message);
     }
-
-    let resp = state
-        .http
-        .post(format!("http://127.0.0.1:{port}/transcribe"))
-        .header("content-type", "audio/wav")
-        .body(wav)
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::warn!("stt request failed: {e}");
-            "Couldn't reach the voice-typing service. Try turning Voice off and on in Add-ons."
-                .to_string()
-        })?;
-    if !resp.status().is_success() {
-        tracing::warn!("stt service returned {}", resp.status());
-        return Err("Couldn't turn your speech into text. Please try again.".to_string());
+    match transcript {
+        Some(text) => {
+            let text = text.trim().to_string();
+            tracing::info!(chars = text.chars().count(), "stt: dictation finished");
+            Ok(text)
+        }
+        // The socket closed without saying why: report the recording's own
+        // fate rather than an empty "success".
+        None => Err(recorder_error(joined)),
     }
-
-    #[derive(serde::Deserialize)]
-    struct Transcript {
-        text: String,
-    }
-    let t: Transcript = resp.json().await.map_err(internal)?;
-    let text = t.text.trim().to_string();
-    tracing::info!(chars = text.chars().count(), "stt: transcription complete");
-    Ok(text)
 }
 
 #[tauri::command]

@@ -2377,6 +2377,18 @@ function Composer({ locked }: { locked: boolean }) {
   const isAndroid = useStore((s) => s.appInfo?.isAndroid ?? false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [dictating, setDictating] = useState(false);
+  // Live dictation preview: the open segment's hypothesis (`stable` words agreed
+  // by two consecutive decodes, the rest still in flux) and the microphone
+  // level for the strip under the composer. Preview only — `dictate()` below
+  // inserts `final`s into the draft as they arrive.
+  const [dictationPreview, setDictationPreview] = useState<{
+    text: string;
+    stable: number;
+  } | null>(null);
+  const [dictationLevel, setDictationLevel] = useState(0);
+  // Bumped per dictation, so a late event from a previous session (or one that
+  // arrives after the user stopped) can't touch the composer.
+  const dictationRun = useRef(0);
   const [openTool, setOpenTool] = useState<"add" | "model" | null>(null);
   const [skillHighlight, setSkillHighlight] = useState(0);
   // Dismissed by Escape or a click outside the composer (see the
@@ -2478,21 +2490,63 @@ function Composer({ locked }: { locked: boolean }) {
   const sttReady =
     !!stt && stt.enabled && stt.setup.type === "ready" && stt.service.type === "running";
 
+  // One decoded phrase into the composer, separated by a space when the draft
+  // doesn't already end in whitespace — the same rule typing follows, so an
+  // improve in progress can't be "undone" over dictated words.
+  const appendToDraft = (text: string) => {
+    const words = text.trim();
+    if (!words) return;
+    setDraft((d) => (d && !/\s$/.test(d) ? d + " " : d) + words);
+    setPreviousDraft(null);
+    setImproveStatus(null);
+  };
+
   const dictate = async () => {
     if (dictating) {
       await api.stopDictation();
-      return; // the in-flight transcribeSpeech resolves with the text below
+      return; // the in-flight transcribeSpeech settles below
     }
+    const run = ++dictationRun.current;
     setDictating(true);
+    setDictationPreview(null);
+    setDictationLevel(0);
     try {
-      const text = await api.transcribeSpeech();
-      if (text) {
-        setDraft((d) => (d && !/\s$/.test(d) ? d + " " : d) + text);
-      }
+      // Finals land in the draft as they are decoded, so the words appear
+      // while the user is still talking; the returned transcript is the same
+      // text in one piece and would only duplicate them.
+      await api.transcribeSpeech((event) => {
+        if (dictationRun.current !== run) return;
+        switch (event.type) {
+          case "vad": {
+            // Silent frames report 0, so this settles to no re-render at all
+            // while the user pauses (ChatView is a big component: 4 updates a
+            // second are only worth it when the meter actually moves).
+            const level = event.data.speech ? event.data.level : 0;
+            setDictationLevel((prev) => (Math.abs(prev - level) < 0.01 ? prev : level));
+            return;
+          }
+          case "partial":
+            // Preview only: the open segment, still being revised.
+            setDictationPreview({ text: event.data.text, stable: event.data.stable });
+            return;
+          case "final":
+            setDictationPreview(null);
+            appendToDraft(event.data.text);
+            return;
+          default:
+            // `ready`/`done` carry nothing the strip shows; a `done` also
+            // settles `transcribeSpeech`, which resets the state below.
+            return;
+        }
+      });
     } catch {
       // A dictation failure is non-critical; the button just resets.
     } finally {
-      setDictating(false);
+      if (dictationRun.current === run) {
+        setDictating(false);
+        setDictationPreview(null);
+        setDictationLevel(0);
+      }
     }
   };
 
@@ -3000,6 +3054,50 @@ function Composer({ locked }: { locked: boolean }) {
           )}
         </div>
       </div>
+      {dictating && (
+        // Voice typing, live: the open segment's hypothesis, with the words
+        // two decodes agreed on solid and the rest dimmed. Finals have already
+        // gone into the draft above, so this never repeats text the user can
+        // see there — it only shows what isn't settled yet.
+        //
+        // Deliberately `aria-hidden`: a preview that rewrites itself several
+        // times a second would drown a screen reader, while the draft (where
+        // the settled words land) and the mic button's `aria-pressed` already
+        // say everything that matters.
+        <div className="composer-dictation" aria-hidden="true">
+          <span className="composer-dictation-meter" aria-hidden="true">
+            {[0.5, 1, 0.7, 0.85].map((factor, i) => (
+              <span
+                key={i}
+                style={{
+                  transform: `scaleY(${Math.max(0.12, Math.min(1, dictationLevel * 6 * factor))})`,
+                }}
+              />
+            ))}
+          </span>
+          {dictationPreview ? (
+            <p className="composer-dictation-text">
+              {(() => {
+                const words = dictationPreview.text.split(/\s+/).filter(Boolean);
+                const stable = words.slice(0, dictationPreview.stable).join(" ");
+                const volatile = words.slice(dictationPreview.stable).join(" ");
+                return (
+                  <>
+                    {stable && <span className="composer-dictation-stable">{stable} </span>}
+                    {volatile && (
+                      <span className="composer-dictation-volatile">{volatile}</span>
+                    )}
+                  </>
+                );
+              })()}
+            </p>
+          ) : (
+            <p className="composer-dictation-text composer-dictation-idle">
+              {t("chatView.composer.micHearing")}
+            </p>
+          )}
+        </div>
+      )}
       <p
         className="composer-hint"
         style={{ visibility: hint || improveStatus ? "visible" : "hidden" }}

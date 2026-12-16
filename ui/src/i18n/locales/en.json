@@ -1316,6 +1316,7 @@
       "micListening": "Listening (click to stop)",
       "micTypeByTalking": "Type by talking",
       "micTurnOnVoice": "Turn on Voice in Plugins to dictate",
+      "micHearing": "Hearing you…",
       "stop": "Stop",
       "send": "Send",
       "improve": {

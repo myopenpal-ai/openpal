@@ -12,7 +12,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-pub fn record_wav(_stop: Arc<AtomicBool>, _max_secs: u64) -> Result<Vec<u8>, String> {
+pub fn record_pcm(
+    _stop: Arc<AtomicBool>,
+    _tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    _format: tokio::sync::oneshot::Sender<(u32, u16)>,
+    _max_secs: u64,
+) -> Result<(), String> {
     Err("Voice isn't available on mobile yet.".to_string())
 }
 

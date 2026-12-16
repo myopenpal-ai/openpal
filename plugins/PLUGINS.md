@@ -224,7 +224,16 @@ The **webview never calls the service itself** — the CSP (`connect-src ipc:`)
 forbids it, and some payloads (microphone audio) can't originate in the webview
 anyway. So new Tauri commands bridge it: `speak_text` / `stop_speaking` and
 `transcribe_speech` / `stop_dictation` do the device-side audio I/O natively
-(`crates/app/src/audio.rs`) and exchange WAV bytes with the plugin service.
+(`crates/app/src/audio.rs`) and exchange audio with the plugin service.
+
+A service may also run a **WebSocket** for anything that streams: the app
+connects to it from Rust, not from the webview. Dictation is the first case — the
+HTTP API stays on the framework port (a `websockets` upgrade can't carry a POST
+body, so the two can't share a listener) and the socket is advertised by
+`GET /stream-port`. Either way, Rust converts the plugin's own JSON into a
+`Channel<T>` event stream the UI already understands (`DictationEvent` in
+`crates/core/src/types.rs`, mirrored in `ui/src/lib/types.ts` — same pattern as
+`ChatEvent`), so the webview only ever sees the IPC seam.
 
 Adding a new service capability therefore means: ship the plugin (manifest
 `capabilities` + a `service`), and add the thin Tauri command(s) that locate it

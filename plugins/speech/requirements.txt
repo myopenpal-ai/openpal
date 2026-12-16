@@ -6,17 +6,11 @@
 #   * faster-whisper  — speech-to-text (VTT). CTranslate2 under the hood; ships
 #     prebuilt wheels for macOS arm64/x64, Linux and Windows, so `pip install`
 #     works without a compiler. Pulls ctranslate2 + av (PyAV) + tokenizers +
-#     huggingface-hub.
-#
-# av (PyAV) is pinned ALONGSIDE faster-whisper and must come from a WHEEL — never
-# a source build. faster-whisper's only hard native need that lacks a universal
-# wheel is av, and PyAV from source links the *system* FFmpeg via clang. On
-# Python 3.14 the old `av<13` range faster-whisper 1.0.3 required has no cp314
-# wheel, so pip fell back to source and failed: Homebrew FFmpeg 8 removed
-# `AVStream.side_data`/`nb_side_data`, which PyAV 12 still references
-# ("no member named 'nb_side_data'"). faster-whisper 1.2.1 lifts the cap, so
-# av 17.x — which ships a cp314 wheel WITH FFmpeg bundled (no system FFmpeg, no
-# compiler) — resolves. Keep both pinned to this verified, wheels-only pair.
+#     huggingface-hub + onnxruntime — numpy and the ONNX runtime both come in
+#     through ctranslate2/faster-whisper, and the ONNX runtime is also what runs
+#     the Silero VAD (whose model file ships inside the faster-whisper wheel).
+#   * websockets      — the dictation WebSocket (PROTOCOL.md). Pure Python,
+#     `py3-none-any`, so it adds no native surface at all.
 #
 # Text-to-speech (TTV) does NOT use a pip package: the `piper-tts` wheel depends
 # on `piper-phonemize`, which has no macOS arm64 wheel and fails to build there.
@@ -24,4 +18,23 @@
 # same "vendored executable" approach OpenPal uses for llama-server) and a voice
 # model, and service.py runs Piper as a subprocess. So there is no TTS pip dep.
 faster-whisper==1.2.1
-av==19.0.2
+
+# PyAV is pinned BELOW 19 on purpose, and it must still come from a WHEEL —
+# never a source build (PyAV from source links the *system* FFmpeg via clang;
+# Homebrew FFmpeg 8 dropped symbols PyAV 12 needs, so a source build fails).
+#
+# Why <19: PyAV 19.0.0 removed `av.open(metadata_errors=...)`, which
+# faster-whisper 1.2.1 still passes — so every call raised
+# `TypeError: open() got an unexpected keyword argument 'metadata_errors'` and
+# the composer mic answered 500 (OpenPal #186). Upstream's fix
+# (SYSTRAN/faster-whisper#1495) is merged but unreleased, so the pin is the fix
+# until a faster-whisper release contains it. 18.1.1 is the last 18.x and ships
+# cp311-abi3 wheels for every platform we build for. The dictation path no
+# longer decodes through PyAV at all (audio.py handles 16-bit PCM WAV and raw
+# PCM itself), so this is belt-and-braces — but do not raise it without running
+# `python -m pytest -m model` against real audio.
+av==18.1.1
+
+# The dictation stream. `websockets` is also what the plugin's own tests use as
+# a client, so nothing extra is needed to exercise /ws/stream in CI.
+websockets==17.4

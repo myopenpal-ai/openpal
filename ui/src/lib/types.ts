@@ -808,6 +808,28 @@ export type ChatEvent =
       data: { reason: string; servedModelId: string | null };
     };
 
+/** One event from the Voice plugin's dictation WebSocket, forwarded through
+ * `api.transcribeSpeech`'s `Channel` as it arrives — so the composer can show
+ * words while the user is still talking. Mirrors Rust `DictationEvent`.
+ *
+ * Only `final` is ever inserted into the draft: `partial` is a preview of the
+ * open segment (its first `stable` words are agreed by two consecutive decodes
+ * and won't move again; the rest may still change), so a revised hypothesis can
+ * never duplicate, reorder or retract text the user already sees in the
+ * composer. */
+export type DictationEvent =
+  | { type: "ready"; data: { model: string; language: string; sampleRate: number } }
+  /** Input meter + speech activity, a few times a second: `level` is the RMS
+   * of the frame just captured, `speech` the segmenter's own verdict. */
+  | { type: "vad"; data: { speech: boolean; level: number } }
+  | { type: "partial"; data: { text: string; stable: number } }
+  | { type: "final"; data: { seg: number; text: string } }
+  /** The session ended by itself or on request. `reason` is `"stop"`,
+   * `"silence"` (the auto-finish after a long pause), `"timeout"` or
+   * `"error"`; `text` is the whole transcript. */
+  | { type: "done"; data: { reason: string; text: string } }
+  | { type: "error"; data: { message: string } };
+
 /** A conversation's task type — selects which curated sampling defaults
  * apply (see `ModelSpec.taskDefaults` and `GENERAL_TASK_SAMPLING_DEFAULTS`).
  * `"general"` is both "classified as general" and "not classified yet" —

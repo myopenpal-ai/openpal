@@ -18,7 +18,7 @@ Rust core, a Python-sidecar plugin system, and no server to deploy.
 | Rust real-model prompt-injection detector | `crates/core/tests/prompt_injection_corpus.rs` (`#[ignore]`) | `cargo test -p openpal-core --test prompt_injection_corpus -- --ignored --nocapture` |
 | Frontend unit/component tests | `ui/src/**/*.test.ts(x)` (Vitest) | `npm test` (in `ui/`) |
 | Frontend mocked-IPC e2e | `ui/tests/e2e/**` (Playwright) | `npm run test:e2e` (in `ui/`) |
-| Python plugin tests | `plugins/web-search/tests/`, `plugins/speech/tests/` (pytest) | `python -m pytest` (in each plugin dir) |
+| Python plugin tests | `plugins/web-search/tests/`, `plugins/speech/tests/` (pytest; the speech `-m model` ones need a real `tiny` Whisper download) | `python -m pytest` (in each plugin dir); `python -m pytest -m model` for the decode path |
 | Native e2e (real built app) | not in this repo yet — see [Native e2e](#native-e2e-real-built-app) | — |
 
 ## CI workflows
@@ -27,7 +27,7 @@ Rust core, a Python-sidecar plugin system, and no server to deploy.
 |---|---|---|---|
 | `.github/workflows/ci.yml` | every PR, push to `main` | **yes** (required); `contract-smoke` report-only for now | six parallel Rust jobs — `rust-clippy` (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`) and a `rust-test` matrix with one job per crate (`rust-test (openpal-core)`, `rust-test (openpal-app)`, `rust-test (openpal-bundler)`, `rust-test (openpal-sync-protocol)`, each running `cargo test -p <crate>`), plus `contract-smoke` (the real client against the digest-pinned contract double, see below) — plus the `frontend` job (`ui` typecheck + `vite build`, ESLint, Vitest, Playwright mocked-IPC e2e) and the always-run `action pins (SHA)` job, which fails a PR whose workflows use an `uses:` ref that is not a full 40-char commit SHA |
 | `.github/workflows/agent-sandbox-e2e.yml` | PR/push touching `crates/core/src/agent/**` | no (not a required check) | the real macOS Seatbelt (`sandbox-exec`) tests — `cargo test -p openpal-core --lib agent::sandbox` on a `macos-15-intel` runner. The only macOS compile on a PR: `ci.yml`'s Linux job never builds the `cfg(target_os = "macos")` module |
-| `.github/workflows/plugin-tests.yml` | PR/push touching `plugins/speech/**` or its own workflow file | yes, scoped (`speech`) | pytest for the Voice plugin (`plugins/speech/`). `plugins/web-search/` no longer has a Python suite — its agentic loop moved to `crates/core/src/agent/builtin/websearch.rs` and is covered by `ci.yml`; only its managed-SearXNG launcher (`service.py`, `setup_plugin.py`) remains, verified by hand |
+| `.github/workflows/plugin-tests.yml` | PR/push touching `plugins/speech/**` or its own workflow file | yes, scoped (`speech`) | pytest for the Voice plugin (`plugins/speech/`), including one real-model decode test (`tiny`) that would catch an `av`/`faster-whisper` ABI break. `plugins/web-search/` no longer has a Python suite — its agentic loop moved to `crates/core/src/agent/builtin/websearch.rs` and is covered by `ci.yml`; only its managed-SearXNG launcher (`service.py`, `setup_plugin.py`) remains, verified by hand |
 | `.github/workflows/engine-e2e.yml` | PR/push touching `crates/core/src/engine/**`, `download.rs`, `sse.rs`, `writing_tools.rs`, `prompt_enhancer.rs`, or any file under `crates/core/tests/` | yes, scoped | the real llama-server engine tests (stages the engine via the bundler, downloads the ~140MB SmolLM2 test model, runs a real chat round-trip for plain chat, Writing Tools Translate/Correct, and the Message improver) |
 | `.github/workflows/injection-e2e.yml` | PR/push touching `crates/core/src/injection/**`, `crates/core/tests/prompt_injection_corpus.rs`, `crates/core/tests/fixtures/prompt_injection/**` or `Cargo.lock` | scoped | the real prompt-injection classifier (downloads the pinned ~300MB model, cached by its sha256) over the documented benign/injection sample sets, one known payload per route, a buried payload's most suspicious window, and a review card's excerpt holding a payload at the end of a window longer than the card shows |
 | `.github/workflows/notify-platforms.yml` | PR/push touching `crates/app/src/notify/**`, `crates/app/src/lib.rs`, `crates/app/Cargo.toml` or `Cargo.lock` | yes, scoped | `cargo clippy -p openpal-app --all-targets -- -D warnings` and `cargo test -p openpal-app notify` on macOS and Windows runners, and `cargo clippy -p openpal-app` for `aarch64-linux-android` with the runner's NDK — the platform-gated notification backends `ci.yml`'s Linux job never compiles. Not the Kotlin half (no Gradle build), and nothing that shows a notification |
@@ -539,12 +539,25 @@ that are hardest to trigger for real and where mocking earns its keep most.
 
 ## Python plugins
 
-Both `plugins/web-search/tests/` (39 tests) and `plugins/speech/tests/` (39
-tests) already existed with solid coverage — pure unit tests plus
-integration-with-mocks (a stdlib `http.server`-based fake LLM/SearXNG for
-web-search; a real `ThreadingHTTPServer` with `stt`/`tts` monkeypatched for
-speech). Nothing in either suite touches a real network call, a real
-SearXNG instance, or real model weights/binaries.
+`plugins/web-search/tests/` (39 tests) and `plugins/speech/tests/` (~100
+tests) are pure unit tests plus integration-with-mocks (a stdlib
+`http.server`-based fake LLM/SearXNG for web-search; a real
+`ThreadingHTTPServer` and a real WebSocket server with `stt` monkeypatched for
+speech). Nothing in the default run touches a real network call, a real
+SearXNG instance, or real model weights/binaries — the speech suite drives the
+dictation state machine with synthetic tones through a stub transcriber, so
+segmentation, LocalAgreement, finals-on-pause, auto-finish and the
+single-flight rule are all deterministic (no clock, no socket, no model).
+
+**The one exception is `pytest -m model`** (`plugins/speech/tests/test_model.py`),
+which downloads the `tiny` Whisper model and decodes audio through the real
+`faster-whisper` path. `pytest.ini` excludes it from the default run; the
+`speech` CI job runs it as its own step. It exists because a dependency set can
+import cleanly, pass every mocked test, and still 500 on every real request:
+PyAV 19 dropped `av.open(metadata_errors=…)` under faster-whisper 1.2.1, and
+dictation was broken for a release while CI was green (OpenPal #186). The test
+also fails outright if the pinned PyAV major ever moves past what
+faster-whisper calls, with a message naming the reason.
 
 **A real, previously-undetected bug was found and fixed in this pass**:
 `plugins/speech/tests/test_server.py`'s `/speak` test stub predated four
@@ -558,7 +571,8 @@ CI (`plugin-tests.yml`) installs each plugin's plain `requirements.txt` (not
 `requirements-rerank.txt` — torch/FlagEmbedding, which no test imports; one
 test specifically asserts the graceful no-torch fallback) plus `pytest`/
 `pytest-cov`, and does **not** run `setup_plugin.py` (no test needs the real
-SearXNG/Piper/Whisper download it does). Coverage is reported
+SearXNG/Piper download it does; the speech model test downloads only `tiny`,
+via `OPENPAL_WHISPER_MODEL=tiny`). Coverage is reported
 (`--cov-report=term-missing`) but not gated on a threshold yet — 78% for
 web-search, 48% for speech (dragged down by genuinely untested paths:
 `setup_plugin.py`, the standalone `cli.py`, direct STT invocation — not test

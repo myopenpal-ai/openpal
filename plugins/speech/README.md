@@ -6,21 +6,25 @@ Adds two local, private speech features to OpenPal:
   [Piper](https://github.com/rhasspy/piper) voice.
 - **Voice typing (VTT)** — a 🎙 button in the composer dictates what you say into
   the message box, using [faster-whisper](https://github.com/SYSTRAN/faster-whisper).
+  It is **live**: words you agree on show up in a preview strip under the
+  composer while you speak, each finished phrase drops into the message, and ten
+  seconds of silence ends the dictation by itself.
 
 Everything runs on your Mac. Once set up, no internet is needed.
 
 ## How it fits together
 
 This is a standard OpenPal plugin (see `../PLUGINS.md`). It advertises the
-`tts` and `stt` capabilities and runs one small loopback HTTP **service**
-(`service.py`, stdlib `http.server`) that the Rust app calls. The wire contract
-is in [`PROTOCOL.md`](./PROTOCOL.md).
+`tts` and `stt` capabilities and runs one small loopback **service**
+(`service.py`) that the Rust app calls: a stdlib `http.server` for the HTTP
+endpoints, plus a dictation **WebSocket** on a second loopback port (advertised
+by `GET /stream-port`). The wire contract is in [`PROTOCOL.md`](./PROTOCOL.md).
 
 Audio I/O lives in the Rust app (`crates/app/src/audio.rs`): the microphone is
 captured with `cpal` and playback uses `rodio`, because the webview's locked CSP
-can't reach the loopback service or open the mic. Captured audio is sent to
-`/transcribe` as WAV; synthesized audio comes back from `/speak` as WAV and is
-played natively.
+can't reach the loopback service or open the mic. Dictation streams raw mono PCM
+over the WebSocket and receives transcript events back; synthesized audio comes
+back from `/speak` as WAV and is played natively.
 
 ## Setup downloads (first enable)
 
@@ -29,6 +33,10 @@ Into the plugin data dir (`<app-data>/plugin-data/speech/`):
 1. The prebuilt **Piper** binary for your platform → `piper/`
 2. One Piper **voice** (`en_US-amy-medium`, ~63 MB) → `voices/`
 3. The **faster-whisper** model (`base`, ~145 MB) → `whisper/`
+
+It then decodes one second of silence through the real speech path, so a
+dependency set that imports but cannot transcribe fails setup (with a traceback
+in `setup.log`) instead of every dictation later.
 
 On macOS, step 1 also pulls Piper's shared libraries (`libespeak-ng`,
 `libonnxruntime`, `libpiper_phonemize`) into `piper/lib/` — see the note below.
@@ -74,6 +82,13 @@ python -m openpal_speech transcribe /tmp/out.wav
 # run the service by hand:
 python service.py --port 8900 --data-dir "$OPENPAL_PLUGIN_DATA"
 
+# drive a WAV through the real streaming path (segmentation, partials, finals)
+# as fast as the CPU allows — the way the OPENPAL_STT_* defaults get tuned:
+python -m openpal_speech replay /tmp/out.wav --print-partials --lang fr
+
 # tests (no models/network needed):
 python -m pytest
+# ... plus the real-model decode test (downloads `tiny`; what CI runs to catch
+# a broken PyAV/faster-whisper combination):
+OPENPAL_WHISPER_MODEL=tiny python -m pytest -m model
 ```
