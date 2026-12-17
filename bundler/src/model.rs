@@ -26,7 +26,6 @@ use crate::paths;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogModel {
-    pub id: String,
     pub name: String,
     pub publisher: String,
     pub url: String,
@@ -40,8 +39,6 @@ pub struct CatalogModel {
     #[serde(default)]
     pub sha256: Option<String>,
     pub license: String,
-    #[serde(default)]
-    pub hidden: bool,
     // Vision models ship a companion multimodal projector that must travel with
     // the weights or the model loads text-only.
     #[serde(default)]
@@ -52,6 +49,57 @@ pub struct CatalogModel {
     pub mmproj_size_bytes: Option<u64>,
     #[serde(default)]
     pub mmproj_sha256: Option<String>,
+}
+
+/// The catalog's versioned envelope (`crates/core/data/catalog.json`):
+/// group metadata stored once, one or more downloadable variants per group.
+/// Kept independent of `openpal-core` (the bundler deliberately does not
+/// depend on it); the field subset is the same shape `Catalog::load` flattens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogFile {
+    schema_version: u32,
+    models: Vec<CatalogGroup>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogGroup {
+    id: String,
+    name: String,
+    publisher: String,
+    license: String,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    mmproj_url: Option<String>,
+    #[serde(default)]
+    mmproj_file_name: Option<String>,
+    #[serde(default)]
+    mmproj_size_bytes: Option<u64>,
+    #[serde(default)]
+    mmproj_sha256: Option<String>,
+    default_variant_id: String,
+    variants: Vec<CatalogVariant>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogVariant {
+    id: String,
+    url: String,
+    file_name: String,
+    size_bytes: u64,
+    #[serde(default)]
+    extra_shards: Vec<CatalogShard>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+impl CatalogVariant {
+    fn total_size_bytes(&self) -> u64 {
+        self.size_bytes + self.extra_shards.iter().map(|s| s.size_bytes).sum::<u64>()
+    }
 }
 
 /// One additional shard of a split GGUF catalog entry — mirrors
@@ -74,6 +122,25 @@ impl CatalogModel {
     }
 }
 
+/// Flatten one group variant into the bundler's local `CatalogModel`, copying
+/// the group-level metadata the redistributable file needs.
+fn model_from(group: &CatalogGroup, variant: &CatalogVariant) -> CatalogModel {
+    CatalogModel {
+        name: group.name.clone(),
+        publisher: group.publisher.clone(),
+        url: variant.url.clone(),
+        file_name: variant.file_name.clone(),
+        size_bytes: variant.size_bytes,
+        extra_shards: variant.extra_shards.clone(),
+        sha256: variant.sha256.clone(),
+        license: group.license.clone(),
+        mmproj_url: group.mmproj_url.clone(),
+        mmproj_file_name: group.mmproj_file_name.clone(),
+        mmproj_size_bytes: group.mmproj_size_bytes,
+        mmproj_sha256: group.mmproj_sha256.clone(),
+    }
+}
+
 /// `fetch-model` subcommand: stage a catalog model into `dest_dir` directly.
 /// Used on its own (e.g. to add a model to an already-built bundle's `models/`
 /// folder) and internally by `portable --model`.
@@ -83,37 +150,73 @@ pub fn run(id: &str, dest_dir: &Path, accept_license: bool) -> anyhow::Result<()
     Ok(())
 }
 
-/// Load the catalog and find one model by id. Errors list the embeddable ids so
-/// a typo is easy to fix.
+/// Load the catalog and find one model by id. A group id resolves to that
+/// group's default variant; a non-default variant id resolves to itself.
+/// Errors list the embeddable group ids so a typo is easy to fix.
 pub fn resolve(id: &str) -> anyhow::Result<CatalogModel> {
-    let models = load_catalog()?;
-    models.iter().find(|m| m.id == id).cloned().ok_or_else(|| {
-        let mut ids: Vec<String> = models
-            .iter()
-            .filter(|m| !m.hidden)
-            .map(|m| {
-                format!(
-                    "{} ({}, {:.2} GB)",
-                    m.id,
-                    m.license,
-                    m.total_size_bytes() as f64 / 1e9
-                )
-            })
-            .collect();
-        ids.sort();
-        anyhow!(
-            "no model with id \"{id}\" in the catalog. Available models:\n  {}",
-            ids.join("\n  ")
-        )
-    })
+    let catalog = load_catalog()?;
+    resolve_in(&catalog, id)
 }
 
-fn load_catalog() -> anyhow::Result<Vec<CatalogModel>> {
+fn resolve_in(catalog: &CatalogFile, id: &str) -> anyhow::Result<CatalogModel> {
+    for group in &catalog.models {
+        let Some(default) = group
+            .variants
+            .iter()
+            .find(|v| v.id == group.default_variant_id)
+        else {
+            bail!(
+                "catalog group \"{}\" has no variant with id \"{}\"",
+                group.id,
+                group.default_variant_id
+            );
+        };
+        if group.id == id {
+            return Ok(model_from(group, default));
+        }
+        if let Some(variant) = group.variants.iter().find(|v| v.id == id) {
+            return Ok(model_from(group, variant));
+        }
+    }
+
+    let mut ids: Vec<String> = catalog
+        .models
+        .iter()
+        .filter(|g| !g.hidden)
+        .filter_map(|g| {
+            let default = g.variants.iter().find(|v| v.id == g.default_variant_id)?;
+            Some(format!(
+                "{} ({}, {:.2} GB)",
+                g.id,
+                g.license,
+                default.total_size_bytes() as f64 / 1e9
+            ))
+        })
+        .collect();
+    ids.sort();
+    Err(anyhow!(
+        "no model with id \"{id}\" in the catalog. Available models:\n  {}",
+        ids.join("\n  ")
+    ))
+}
+
+fn load_catalog() -> anyhow::Result<CatalogFile> {
     let path = paths::catalog_json();
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read the catalog at {}", path.display()))?;
-    serde_json::from_str(&raw)
+    parse_catalog(&raw)
         .with_context(|| format!("failed to parse {} as the model catalog", path.display()))
+}
+
+fn parse_catalog(raw: &str) -> anyhow::Result<CatalogFile> {
+    let catalog: CatalogFile = serde_json::from_str(raw)?;
+    if catalog.schema_version != 2 {
+        bail!(
+            "unsupported catalog schemaVersion {} (expected 2)",
+            catalog.schema_version
+        );
+    }
+    Ok(catalog)
 }
 
 /// True for the permissive licenses that embed in a redistributable product
@@ -363,11 +466,98 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_license, is_permissive_license, CatalogModel};
+    use super::{
+        check_license, is_permissive_license, load_catalog, parse_catalog, resolve, resolve_in,
+        CatalogModel,
+    };
+
+    const GROUPED_CATALOG: &str = r#"{
+        "schemaVersion": 2,
+        "models": [{
+            "id": "test-group",
+            "name": "Test Group",
+            "publisher": "Test Publisher",
+            "license": "Apache 2.0",
+            "defaultVariantId": "test-group",
+            "variants": [
+                {
+                    "id": "test-group",
+                    "url": "https://example.com/test-group-q4.gguf",
+                    "fileName": "test-group-q4.gguf",
+                    "sizeBytes": 4000,
+                    "sha256": "sha-q4"
+                },
+                {
+                    "id": "test-group-q3",
+                    "url": "https://example.com/test-group-q3.gguf",
+                    "fileName": "test-group-q3.gguf",
+                    "sizeBytes": 3000,
+                    "sha256": "sha-q3"
+                }
+            ]
+        }]
+    }"#;
+
+    #[test]
+    fn the_real_catalog_parses_and_group_ids_resolve_to_their_default_variant() {
+        let catalog = load_catalog().expect("the real catalog is a valid v2 envelope");
+        assert_eq!(catalog.schema_version, 2);
+        assert!(!catalog.models.is_empty());
+
+        let model = resolve("qwen3-4b-instruct-2507").expect("a known catalog group");
+        assert!(!model.name.is_empty());
+        assert!(!model.license.is_empty());
+
+        for group in &catalog.models {
+            let resolved = resolve(&group.id)
+                .unwrap_or_else(|e| panic!("group {} should resolve: {e}", group.id));
+            let default = group
+                .variants
+                .iter()
+                .find(|v| v.id == group.default_variant_id)
+                .expect("group has a default variant");
+            assert_eq!(
+                resolved.url, default.url,
+                "group id resolves to its default variant"
+            );
+            assert_eq!(resolved.name, group.name);
+        }
+    }
+
+    #[test]
+    fn a_group_id_and_a_variant_id_both_resolve() {
+        let catalog = parse_catalog(GROUPED_CATALOG).expect("synthetic v2 catalog parses");
+
+        let default = resolve_in(&catalog, "test-group").expect("group id resolves");
+        assert_eq!(default.url, "https://example.com/test-group-q4.gguf");
+
+        let sibling = resolve_in(&catalog, "test-group-q3").expect("variant id resolves");
+        assert_eq!(sibling.url, "https://example.com/test-group-q3.gguf");
+        assert_eq!(sibling.name, "Test Group");
+        assert_eq!(sibling.license, "Apache 2.0");
+    }
+
+    #[test]
+    fn the_unknown_id_error_lists_groups_once_not_variants() {
+        let catalog = parse_catalog(GROUPED_CATALOG).expect("synthetic v2 catalog parses");
+        let error = resolve_in(&catalog, "nope").unwrap_err().to_string();
+        assert!(error.contains("test-group (Apache 2.0"), "{error}");
+        assert!(!error.contains("test-group-q3"), "{error}");
+    }
+
+    #[test]
+    fn an_unsupported_schema_version_is_rejected() {
+        let error = parse_catalog(r#"{ "schemaVersion": 3, "models": [] }"#).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported catalog schemaVersion 3"),
+            "{error}"
+        );
+    }
 
     fn fixture(license: &str) -> CatalogModel {
         CatalogModel {
-            id: "test-model".to_string(),
             name: "Test Model".to_string(),
             publisher: "Test Publisher".to_string(),
             url: "https://example.com/test.gguf".to_string(),
@@ -376,7 +566,6 @@ mod tests {
             extra_shards: Vec::new(),
             sha256: None,
             license: license.to_string(),
-            hidden: false,
             mmproj_url: None,
             mmproj_file_name: None,
             mmproj_size_bytes: None,

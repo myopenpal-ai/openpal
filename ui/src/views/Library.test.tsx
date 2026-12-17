@@ -160,6 +160,43 @@ describe("Library", () => {
       ]);
     });
 
+    it("collapses a multi-variant curated group to the recommended variant", () => {
+      seed([
+        model({ id: "gemma-e2b", name: "Gemma 4 E2B", curated: true, qualityScore: 30 }),
+        model({
+          id: "qwen-q4",
+          name: "Qwen 4",
+          groupId: "qwen-4",
+          curated: true,
+          qualityScore: 70,
+          isDefaultVariant: true,
+          sizeBytes: 3 * 1024 ** 3,
+          quant: "Q4_K_M",
+        }),
+        model(
+          {
+            id: "qwen-q3",
+            name: "Qwen 4",
+            groupId: "qwen-4",
+            curated: true,
+            qualityScore: 65,
+            isDefaultVariant: false,
+            sizeBytes: 2 * 1024 ** 3,
+            quant: "Q3_K_M",
+          },
+          { isRecommended: true },
+        ),
+      ]);
+      render(<Library />);
+
+      const stops = within(screen.getByRole("radiogroup")).getAllByRole("radio");
+      expect(stops).toHaveLength(2);
+      const qwenStops = stops.filter((s) => s.textContent?.includes("Qwen 4"));
+      expect(qwenStops).toHaveLength(1);
+      // The recommended sibling (the lighter Q3), not the group's first/default member.
+      expect(qwenStops[0]).toHaveTextContent("2 GB");
+    });
+
     it("moves the selection with the arrow keys and keeps exactly one stop checked", async () => {
       const user = userEvent.setup();
       render(<Library />);

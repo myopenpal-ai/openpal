@@ -1,15 +1,138 @@
 //! The curated model catalog, embedded at compile time.
 //!
-//! Every entry in `data/catalog.json` has been verified: the URL is a public,
-//! single-file GGUF download and `sizeBytes` matches the host's Content-Length.
+//! `data/catalog.json` is a versioned envelope of *model groups*
+//! (`{ "schemaVersion": 2, "models": [ … ] }`): group metadata is stored once
+//! and each group carries a `variants` array of downloadable files.
+//! [`Catalog::load`] validates the envelope and flattens every variant into
+//! the runtime [`ModelSpec`] shape, so callers keep consuming one entry per
+//! downloadable file.
+//!
+//! Every entry in `data/catalog.json` has been verified: the URL is a public
+//! GGUF download and `sizeBytes` matches the host's Content-Length.
 //! `moe`/`paramsB`/`activeParamsB` have also been checked against each
 //! model's official source — see `docs/CATALOG_MODEL_SPECS.md` for the
 //! per-entry citations; re-verify there before hand-editing those fields.
 //! Quality scores are hand-curated relative rankings used by [`crate::selection`].
+//! The group/variant shape and flattening contract are documented in
+//! `docs/design/CATALOG_V2.md`.
 
-use crate::types::{general_sampling_defaults, ModelSpec, SamplingParams, TaskType};
+use std::collections::{HashMap, HashSet};
+
+use serde::Deserialize;
+
+use crate::types::{
+    general_sampling_defaults, BenchmarkLink, ModelShard, ModelSource, ModelSpec, SamplingParams,
+    TaskType,
+};
 
 const CATALOG_JSON: &str = include_str!("../data/catalog.json");
+
+/// The one catalog schema version this build understands. A future version
+/// must update the DTOs and this constant together (and the bundler's
+/// independent parser in `bundler/src/model.rs`).
+pub const CATALOG_SCHEMA_VERSION: u32 = 2;
+
+/// Display-chip capabilities that are not already structural flags.
+const ALLOWED_CAPABILITIES: &[&str] = &["reasoning", "toolUse", "multilingual", "audio"];
+
+/// The catalog file envelope: a schema version plus the model groups.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogFile {
+    schema_version: u32,
+    models: Vec<CatalogGroup>,
+}
+
+/// One model group: metadata stored once, plus the downloadable variants.
+/// `deny_unknown_fields` makes a typo (or a variant-only field accidentally
+/// left at group level) fail to parse instead of silently disappearing.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogGroup {
+    id: String,
+    name: String,
+    family: String,
+    publisher: String,
+    description: String,
+    strengths: Vec<String>,
+    license: String,
+    #[serde(default)]
+    release_date: Option<String>,
+    params_b: f32,
+    #[serde(default)]
+    moe: bool,
+    #[serde(default)]
+    active_params_b: Option<f32>,
+    context_max: u32,
+    quality_score: u8,
+    #[serde(default)]
+    task_scores: HashMap<TaskType, u8>,
+    #[serde(default)]
+    task_defaults: HashMap<TaskType, SamplingParams>,
+    #[serde(default)]
+    task_defaults_thinking: HashMap<TaskType, SamplingParams>,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    benchmarks: Vec<BenchmarkLink>,
+    #[serde(default)]
+    extra_args: Vec<String>,
+    #[serde(default)]
+    curated: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    vision: bool,
+    #[serde(default)]
+    mmproj_url: Option<String>,
+    #[serde(default)]
+    mmproj_file_name: Option<String>,
+    #[serde(default)]
+    mmproj_size_bytes: Option<u64>,
+    #[serde(default)]
+    mmproj_sha256: Option<String>,
+    default_variant_id: String,
+    variants: Vec<CatalogVariant>,
+}
+
+/// One downloadable quantization of a group. `quant_quality` is `Option` so
+/// validation can tell an omitted value (allowed only on a single-variant
+/// group, where it means 100) from an explicit one.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogVariant {
+    id: String,
+    quant: String,
+    #[serde(default)]
+    quant_quality: Option<u8>,
+    url: String,
+    file_name: String,
+    size_bytes: u64,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    extra_shards: Vec<CatalogShard>,
+    #[serde(default)]
+    mtp: bool,
+}
+
+impl CatalogVariant {
+    fn total_size_bytes(&self) -> u64 {
+        self.size_bytes + self.extra_shards.iter().map(|s| s.size_bytes).sum::<u64>()
+    }
+}
+
+/// Private shard DTO mirroring [`ModelShard`] so catalog typos fail via
+/// `deny_unknown_fields` without tightening every other `ModelShard` consumer.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogShard {
+    url: String,
+    file_name: String,
+    size_bytes: u64,
+    #[serde(default)]
+    sha256: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Catalog {
@@ -20,8 +143,7 @@ impl Catalog {
     /// Parse the embedded catalog. Panics only if the embedded JSON is invalid,
     /// which is covered by a unit test and therefore cannot happen at runtime.
     pub fn load() -> Self {
-        let models: Vec<ModelSpec> =
-            serde_json::from_str(CATALOG_JSON).expect("embedded catalog.json is valid");
+        let models = parse_and_flatten(CATALOG_JSON).expect("embedded catalog.json is valid");
         Self { models }
     }
 
@@ -30,7 +152,9 @@ impl Catalog {
         &self.models
     }
 
-    /// Models that should appear in the UI.
+    /// Models that should appear in the UI. Every variant of a group is
+    /// returned; the frontend collapses groups where it needs one row/stop per
+    /// model (`groupKey`).
     pub fn visible(&self) -> impl Iterator<Item = &ModelSpec> {
         self.models.iter().filter(|m| !m.hidden)
     }
@@ -72,9 +196,324 @@ impl Catalog {
     }
 }
 
+/// Parse, validate, and flatten a catalog JSON document. Returns a clear
+/// error message on the first violated invariant so both the embedded-file
+/// unit tests and synthetic validation tests can point at the bad data.
+fn parse_and_flatten(json: &str) -> Result<Vec<ModelSpec>, String> {
+    let file: CatalogFile =
+        serde_json::from_str(json).map_err(|e| format!("catalog.json is not valid: {e}"))?;
+    if file.schema_version != CATALOG_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported schemaVersion {} (expected {CATALOG_SCHEMA_VERSION})",
+            file.schema_version
+        ));
+    }
+
+    let mut models = Vec::new();
+    for group in &file.models {
+        validate_group(group)?;
+        for variant in &group.variants {
+            models.push(flatten(group, variant));
+        }
+    }
+
+    // Flattened ids must stay unique across the whole catalog (the default
+    // variant keeps the group id, non-default variants add a quant slug), and
+    // no two downloadable files — shard 1 or extra shard — may share a URL.
+    let mut ids: HashSet<&str> = HashSet::new();
+    let mut urls: HashSet<&str> = HashSet::new();
+    for model in &models {
+        if !ids.insert(model.id.as_str()) {
+            return Err(format!("duplicate flattened model id \"{}\"", model.id));
+        }
+        if !urls.insert(model.url.as_str()) {
+            return Err(format!(
+                "model \"{}\": duplicate download URL \"{}\"",
+                model.id, model.url
+            ));
+        }
+        for shard in &model.extra_shards {
+            if !urls.insert(shard.url.as_str()) {
+                return Err(format!(
+                    "model \"{}\": duplicate download URL \"{}\"",
+                    model.id, shard.url
+                ));
+            }
+        }
+    }
+
+    Ok(models)
+}
+
+fn validate_group(group: &CatalogGroup) -> Result<(), String> {
+    let id = &group.id;
+    if group.default_variant_id != *id {
+        return Err(format!(
+            "group \"{id}\": defaultVariantId \"{}\" must equal the group id",
+            group.default_variant_id
+        ));
+    }
+    if group.variants.is_empty() {
+        return Err(format!("group \"{id}\": must have at least one variant"));
+    }
+    let default_matches = group
+        .variants
+        .iter()
+        .filter(|v| v.id == group.default_variant_id)
+        .count();
+    if default_matches != 1 {
+        return Err(format!(
+            "group \"{id}\": must have exactly one variant whose id equals defaultVariantId (found {default_matches})"
+        ));
+    }
+    if group.variants[0].id != group.default_variant_id {
+        return Err(format!(
+            "group \"{id}\": the default variant \"{}\" must be listed first",
+            group.default_variant_id
+        ));
+    }
+    let mut previous_size: Option<u64> = None;
+    for variant in &group.variants[1..] {
+        let size = variant.total_size_bytes();
+        if let Some(previous) = previous_size {
+            if size < previous {
+                return Err(format!(
+                    "group \"{id}\": non-default variants must be ascending by total size ({} after {})",
+                    variant.id, previous
+                ));
+            }
+        }
+        previous_size = Some(size);
+    }
+    if group.variants.len() > 1 {
+        for variant in &group.variants {
+            if variant.quant_quality.is_none() {
+                return Err(format!(
+                    "group \"{id}\": variant \"{}\" must declare quantQuality in a multi-variant group",
+                    variant.id
+                ));
+            }
+        }
+    }
+    for capability in &group.capabilities {
+        if !ALLOWED_CAPABILITIES.contains(&capability.as_str()) {
+            return Err(format!(
+                "group \"{id}\": unknown capability \"{capability}\" (allowed: {})",
+                ALLOWED_CAPABILITIES.join(", ")
+            ));
+        }
+    }
+    for link in &group.benchmarks {
+        validate_benchmark(id, link)?;
+    }
+    for variant in &group.variants {
+        validate_variant(id, variant)?;
+    }
+    Ok(())
+}
+
+fn validate_variant(group_id: &str, variant: &CatalogVariant) -> Result<(), String> {
+    let label = format!("{group_id}/{}", variant.id);
+    if !variant.url.starts_with("https://") {
+        return Err(format!("{label}: url must be https"));
+    }
+    if variant.size_bytes == 0 {
+        return Err(format!("{label}: sizeBytes must be positive"));
+    }
+    if !variant.file_name.ends_with(".gguf") {
+        return Err(format!("{label}: fileName must be a .gguf file"));
+    }
+    if variant
+        .sha256
+        .as_deref()
+        .is_none_or(|sha| sha.trim().is_empty())
+    {
+        return Err(format!("{label}: sha256 must be set"));
+    }
+    if let Some(quality) = variant.quant_quality {
+        if !(1..=100).contains(&quality) {
+            return Err(format!(
+                "{label}: quantQuality {quality} must be in 1..=100"
+            ));
+        }
+    }
+    for shard in &variant.extra_shards {
+        if !shard.url.starts_with("https://") {
+            return Err(format!(
+                "{label}: shard \"{}\" url must be https",
+                shard.file_name
+            ));
+        }
+        if shard.size_bytes == 0 {
+            return Err(format!(
+                "{label}: shard \"{}\" sizeBytes must be positive",
+                shard.file_name
+            ));
+        }
+        if !shard.file_name.ends_with(".gguf") {
+            return Err(format!(
+                "{label}: shard \"{}\" must be a .gguf file",
+                shard.file_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_benchmark(group_id: &str, link: &BenchmarkLink) -> Result<(), String> {
+    let label = format!("{group_id}: benchmark \"{}\"", link.name);
+    if link.name.trim().is_empty() {
+        return Err(format!("{group_id}: benchmark name must be set"));
+    }
+    if !link.url.starts_with("https://") {
+        return Err(format!("{label}: url must be https"));
+    }
+    if link.source.trim().is_empty() {
+        return Err(format!("{label}: source must be set"));
+    }
+    if link.model_version.trim().is_empty() {
+        return Err(format!("{label}: modelVersion must be set"));
+    }
+    if chrono::NaiveDate::parse_from_str(&link.retrieved_date, "%Y-%m-%d").is_err() {
+        return Err(format!(
+            "{label}: retrievedDate \"{}\" must be an ISO date (YYYY-MM-DD)",
+            link.retrieved_date
+        ));
+    }
+    Ok(())
+}
+
+/// Flatten one variant into the runtime `ModelSpec`. The group's
+/// `qualityScore` is folded with the variant's `quantQuality` exactly here,
+/// and nowhere else.
+fn flatten(group: &CatalogGroup, variant: &CatalogVariant) -> ModelSpec {
+    let quant_quality = variant.quant_quality.unwrap_or(100);
+    let quality_score =
+        ((u32::from(group.quality_score) * u32::from(quant_quality) + 50) / 100) as u8;
+    ModelSpec {
+        id: variant.id.clone(),
+        name: group.name.clone(),
+        family: group.family.clone(),
+        publisher: group.publisher.clone(),
+        description: group.description.clone(),
+        strengths: group.strengths.clone(),
+        url: variant.url.clone(),
+        file_name: variant.file_name.clone(),
+        size_bytes: variant.size_bytes,
+        extra_shards: variant
+            .extra_shards
+            .iter()
+            .map(|shard| ModelShard {
+                url: shard.url.clone(),
+                file_name: shard.file_name.clone(),
+                size_bytes: shard.size_bytes,
+                sha256: shard.sha256.clone(),
+            })
+            .collect(),
+        quant: variant.quant.clone(),
+        sha256: variant.sha256.clone(),
+        params_b: group.params_b,
+        moe: group.moe,
+        active_params_b: group.active_params_b,
+        context_max: group.context_max,
+        quality_score,
+        license: group.license.clone(),
+        extra_args: group.extra_args.clone(),
+        hidden: group.hidden,
+        curated: group.curated,
+        task_defaults: group.task_defaults.clone(),
+        task_defaults_thinking: group.task_defaults_thinking.clone(),
+        source: ModelSource::Catalog,
+        local_path: None,
+        vision: group.vision,
+        mmproj_url: group.mmproj_url.clone(),
+        mmproj_file_name: group.mmproj_file_name.clone(),
+        mmproj_size_bytes: group.mmproj_size_bytes,
+        mmproj_sha256: group.mmproj_sha256.clone(),
+        mtp: variant.mtp,
+        task_scores: group.task_scores.clone(),
+        group_id: Some(group.id.clone()),
+        is_default_variant: variant.id == group.default_variant_id,
+        quant_quality,
+        capabilities: group.capabilities.clone(),
+        benchmarks: group.benchmarks.clone(),
+        release_date: group.release_date.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    fn minimal_catalog() -> Value {
+        json!({
+            "schemaVersion": 2,
+            "models": [{
+                "id": "test-model",
+                "name": "Test Model",
+                "family": "Test",
+                "publisher": "Test Publisher",
+                "description": "A test model.",
+                "strengths": ["Test"],
+                "license": "Apache 2.0",
+                "paramsB": 4.0,
+                "moe": false,
+                "contextMax": 8192,
+                "qualityScore": 80,
+                "taskScores": {
+                    "general": 80, "coding": 80, "writing": 80, "mathScience": 80, "agentic": 80
+                },
+                "taskDefaults": {},
+                "taskDefaultsThinking": {},
+                "defaultVariantId": "test-model",
+                "variants": [{
+                    "id": "test-model",
+                    "quant": "Q4_K_M",
+                    "url": "https://example.com/test-model.gguf",
+                    "fileName": "test-model.gguf",
+                    "sizeBytes": 1000,
+                    "sha256": "sha-default",
+                    "extraShards": [],
+                    "mtp": false
+                }]
+            }]
+        })
+    }
+
+    fn multi_variant_catalog() -> Value {
+        let mut value = minimal_catalog();
+        let group = &mut value["models"][0];
+        group["variants"] = json!([
+            {
+                "id": "test-model",
+                "quant": "Q4_K_M",
+                "quantQuality": 98,
+                "url": "https://example.com/test-model-q4.gguf",
+                "fileName": "test-model-q4.gguf",
+                "sizeBytes": 3000,
+                "sha256": "sha-q4",
+                "extraShards": [],
+                "mtp": false
+            },
+            {
+                "id": "test-model-q3",
+                "quant": "Q3_K_M",
+                "quantQuality": 96,
+                "url": "https://example.com/test-model-q3.gguf",
+                "fileName": "test-model-q3.gguf",
+                "sizeBytes": 2000,
+                "sha256": "sha-q3",
+                "extraShards": [],
+                "mtp": false
+            }
+        ]);
+        value
+    }
+
+    fn parse_value(value: &Value) -> Result<Vec<ModelSpec>, String> {
+        parse_and_flatten(&value.to_string())
+    }
 
     #[test]
     fn embedded_catalog_parses_and_is_sane() {
@@ -88,12 +527,268 @@ mod tests {
             assert!(m.size_bytes > 0, "{}: sizeBytes must be set", m.id);
             assert!(m.file_name.ends_with(".gguf"), "{}: must be a gguf", m.id);
             assert!(!m.description.is_empty(), "{}: needs a description", m.id);
+            assert!(
+                m.sha256.as_deref().is_some_and(|s| !s.is_empty()),
+                "{}: sha256 must be set",
+                m.id
+            );
         }
         // ids are unique
         let mut ids: Vec<_> = catalog.all().iter().map(|m| &m.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), catalog.all().len(), "duplicate model ids");
+    }
+
+    #[test]
+    fn embedded_catalog_group_entries_flatten_with_default_variant_fields() {
+        let catalog = Catalog::load();
+        for m in catalog.all() {
+            assert_eq!(
+                m.group_id.as_deref(),
+                Some(m.id.as_str()),
+                "{}: single-variant group's default keeps the group id",
+                m.id
+            );
+            assert!(m.is_default_variant, "{}: is the default variant", m.id);
+            assert_eq!(
+                m.quant_quality, 100,
+                "{}: omitted quantQuality defaults to 100",
+                m.id
+            );
+            assert_eq!(m.source, ModelSource::Catalog);
+            assert!(m.local_path.is_none());
+        }
+    }
+
+    #[test]
+    fn multi_variant_group_flattens_quality_once_and_inherits_metadata() {
+        let mut value = multi_variant_catalog();
+        value["models"][0]["curated"] = json!(true);
+        value["models"][0]["capabilities"] = json!(["reasoning", "toolUse"]);
+        value["models"][0]["benchmarks"] = json!([{
+            "name": "Artificial Analysis model page",
+            "source": "Artificial Analysis",
+            "url": "https://artificialanalysis.ai/models/test-model",
+            "retrievedDate": "2026-12-17",
+            "modelVersion": "Test-Model"
+        }]);
+        let models = parse_value(&value).expect("valid multi-variant catalog");
+        assert_eq!(models.len(), 2);
+
+        let default = &models[0];
+        assert_eq!(default.id, "test-model");
+        assert_eq!(default.group_id.as_deref(), Some("test-model"));
+        assert!(default.is_default_variant);
+        assert_eq!(default.quant_quality, 98);
+        assert_eq!(default.quality_score, 78, "80 × 98 / 100 = 78.4 → 78");
+
+        let lighter = &models[1];
+        assert_eq!(lighter.id, "test-model-q3");
+        assert_eq!(lighter.group_id.as_deref(), Some("test-model"));
+        assert!(!lighter.is_default_variant);
+        assert_eq!(lighter.quant_quality, 96);
+        assert_eq!(lighter.quality_score, 77, "80 × 96 / 100 = 76.8 → 77");
+
+        // Group metadata is inherited identically by every variant, including
+        // the curated flag the adopt-on-decuration path keys on.
+        for variant in &models {
+            assert_eq!(variant.name, default.name);
+            assert_eq!(variant.description, default.description);
+            assert_eq!(variant.license, default.license);
+            assert!(variant.curated);
+            assert_eq!(variant.capabilities, vec!["reasoning", "toolUse"]);
+            assert_eq!(variant.benchmarks.len(), 1);
+            assert_eq!(variant.task_scores, default.task_scores);
+        }
+    }
+
+    #[test]
+    fn visible_returns_every_variant_of_a_visible_group() {
+        let mut value = multi_variant_catalog();
+        value["models"][0]["hidden"] = json!(false);
+        let models = parse_value(&value).expect("valid multi-variant catalog");
+        let visible: Vec<_> = models.iter().filter(|m| !m.hidden).collect();
+        assert_eq!(visible.len(), 2);
+
+        value["models"][0]["hidden"] = json!(true);
+        let models = parse_value(&value).expect("valid hidden multi-variant catalog");
+        assert!(models.iter().all(|m| m.hidden));
+    }
+
+    #[test]
+    fn unsupported_schema_version_is_rejected() {
+        let mut value = minimal_catalog();
+        value["schemaVersion"] = json!(3);
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("unsupported schemaVersion 3"), "{error}");
+    }
+
+    #[test]
+    fn default_variant_must_exist_and_match_the_group_id() {
+        let mut value = minimal_catalog();
+        value["models"][0]["defaultVariantId"] = json!("other-id");
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("must equal the group id"), "{error}");
+
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["id"] = json!("other-id");
+        let error = parse_value(&value).unwrap_err();
+        assert!(
+            error.contains("exactly one variant whose id equals defaultVariantId"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn duplicate_ids_and_urls_are_rejected() {
+        let mut value = multi_variant_catalog();
+        let second = value["models"][0]["variants"][1].clone();
+        value["models"][0]["variants"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("duplicate flattened model id"), "{error}");
+
+        let mut value = multi_variant_catalog();
+        value["models"][0]["variants"][1]["url"] = value["models"][0]["variants"][0]["url"].clone();
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("duplicate download URL"), "{error}");
+    }
+
+    #[test]
+    fn variants_must_be_default_first_then_ascending_by_size() {
+        let mut value = multi_variant_catalog();
+        let variants = value["models"][0]["variants"].as_array_mut().unwrap();
+        variants.swap(0, 1);
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("must be listed first"), "{error}");
+
+        let mut value = multi_variant_catalog();
+        // Default is first, but the third variant is smaller than the second.
+        value["models"][0]["variants"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "test-model-q2",
+                "quant": "Q2_K",
+                "quantQuality": 94,
+                "url": "https://example.com/test-model-q2.gguf",
+                "fileName": "test-model-q2.gguf",
+                "sizeBytes": 1000,
+                "sha256": "sha-q2",
+                "extraShards": [],
+                "mtp": false
+            }));
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("ascending by total size"), "{error}");
+    }
+
+    #[test]
+    fn multi_variant_group_requires_quant_quality_on_every_variant() {
+        let mut value = multi_variant_catalog();
+        value["models"][0]["variants"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("quantQuality");
+        let error = parse_value(&value).unwrap_err();
+        assert!(
+            error.contains("must declare quantQuality in a multi-variant group"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn quant_quality_must_be_between_1_and_100() {
+        for bad in [0, 101] {
+            let mut value = multi_variant_catalog();
+            value["models"][0]["variants"][0]["quantQuality"] = json!(bad);
+            let error = parse_value(&value).unwrap_err();
+            assert!(error.contains("must be in 1..=100"), "{error}");
+        }
+    }
+
+    #[test]
+    fn variant_data_must_be_complete_and_well_formed() {
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["sha256"] = json!("");
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("sha256 must be set"));
+
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["url"] = json!("http://example.com/a.gguf");
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("url must be https"));
+
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["fileName"] = json!("model.bin");
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("must be a .gguf file"));
+
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["sizeBytes"] = json!(0);
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("sizeBytes must be positive"));
+    }
+
+    #[test]
+    fn benchmark_records_are_validated_and_forbid_a_score_field() {
+        let link = json!({
+            "name": "Artificial Analysis model page",
+            "source": "Artificial Analysis",
+            "url": "https://artificialanalysis.ai/models/test-model",
+            "retrievedDate": "2026-12-17",
+            "modelVersion": "Test-Model"
+        });
+
+        let mut value = minimal_catalog();
+        value["models"][0]["benchmarks"] = json!([link.clone()]);
+        assert!(parse_value(&value).is_ok());
+
+        let mut with_score = link.clone();
+        with_score["score"] = json!(88);
+        let mut value = minimal_catalog();
+        value["models"][0]["benchmarks"] = json!([with_score]);
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("unknown field `score`"), "{error}");
+
+        let mut bad_date = link.clone();
+        bad_date["retrievedDate"] = json!("17/12/2026");
+        let mut value = minimal_catalog();
+        value["models"][0]["benchmarks"] = json!([bad_date]);
+        assert!(parse_value(&value).unwrap_err().contains("ISO date"));
+
+        let mut bad_url = link.clone();
+        bad_url["url"] = json!("http://example.com/page");
+        let mut value = minimal_catalog();
+        value["models"][0]["benchmarks"] = json!([bad_url]);
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("url must be https"));
+
+        let mut empty_source = link;
+        empty_source["source"] = json!("");
+        let mut value = minimal_catalog();
+        value["models"][0]["benchmarks"] = json!([empty_source]);
+        assert!(parse_value(&value)
+            .unwrap_err()
+            .contains("source must be set"));
+    }
+
+    #[test]
+    fn unknown_capabilities_are_rejected() {
+        let mut value = minimal_catalog();
+        value["models"][0]["capabilities"] = json!(["reasoning", "telepathy"]);
+        let error = parse_value(&value).unwrap_err();
+        assert!(
+            error.contains("unknown capability \"telepathy\""),
+            "{error}"
+        );
     }
 
     /// A catalog entry's `extraArgs` must never set GPU layers itself:

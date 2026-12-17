@@ -82,6 +82,32 @@ pub struct ModelShard {
     pub sha256: Option<String>,
 }
 
+/// A source link for a model's benchmark results — deliberately **not** a
+/// score. The catalog records where a curated scoreboard can be read (e.g.
+/// Artificial Analysis' public model page), never the numbers themselves:
+/// their terms forbid embedding machine-readable results in a distributed
+/// product. `deny_unknown_fields` makes adding a `score` a deliberate schema
+/// change rather than a quiet data edit. See
+/// `docs/design/CATALOG_V2.md` §6.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BenchmarkLink {
+    /// Human label, e.g. "Artificial Analysis model page".
+    pub name: String,
+    /// Attribution text, e.g. "Artificial Analysis".
+    pub source: String,
+    /// Public `https` page a reader can open in their browser.
+    pub url: String,
+    /// ISO date (`YYYY-MM-DD`) the link/version pairing was checked.
+    pub retrieved_date: String,
+    /// The model version the page described on that date.
+    pub model_version: String,
+}
+
+fn default_quant_quality() -> u8 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSpec {
@@ -128,6 +154,10 @@ pub struct ModelSpec {
     /// Maximum context length the model supports.
     pub context_max: u32,
     /// 0-100 relative quality ranking within the catalog (hand-curated).
+    /// For catalog entries this is the *flattened* score: the group's
+    /// `qualityScore` with the variant's [`Self::quant_quality`] applied once
+    /// at load time (`round(group × quantQuality / 100)`). No consumer may
+    /// multiply by `quant_quality` again.
     pub quality_score: u8,
     pub license: String,
     /// Extra llama-server CLI args this model needs (e.g. disabling
@@ -221,14 +251,38 @@ pub struct ModelSpec {
     pub task_scores: HashMap<TaskType, u8>,
     /// Ties multiple quantizations of the same underlying model together for
     /// the "All models" table's sub-rows (`ui/src/views/Library.tsx`).
-    /// `None` means this entry has no known siblings — every catalog entry
-    /// today, and most user-added models. The frontend groups by
-    /// [`Self::group_key`] (this value, or `id` itself when absent). Catalog
-    /// entries can share one by hand once a maintainer has verified sibling
-    /// quant downloads; Hugging Face additions from the same repo share the
-    /// repo id automatically (`crate::custom::hf_spec`).
+    /// `None` means this entry has no known siblings — most user-added models
+    /// from a local file. The frontend groups by [`Self::group_key`] (this
+    /// value, or `id` itself when absent). Catalog entries are flattened from
+    /// a model group (`crates/core/src/catalog.rs`), so every variant carries
+    /// its group's id here — even a single-variant group, whose `group_key()`
+    /// is still the same string as its own id. Hugging Face additions from
+    /// the same repo share the repo id automatically
+    /// (`crate::custom::hf_spec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    /// True when this entry is its catalog group's default variant (the
+    /// "start here" file, whose id equals the group id). Always `false` for
+    /// custom models.
+    #[serde(default)]
+    pub is_default_variant: bool,
+    /// How much of the base model's quality this quantization retains,
+    /// 0-100 (a relative retention index, not "percent accuracy"). Optional
+    /// in the catalog JSON; omitted means `100` ("not measured against
+    /// siblings"), and a group with more than one variant must declare it on
+    /// every variant. Flattening folds it into [`Self::quality_score`] exactly
+    /// once.
+    #[serde(default = "default_quant_quality")]
+    pub quant_quality: u8,
+    /// Display metadata for chips that are not already structural flags
+    /// (`vision`, `mtp`). Allowed values: `reasoning`, `toolUse`,
+    /// `multilingual`, `audio`. Empty for custom models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Source links for benchmark results — never scores (see
+    /// [`BenchmarkLink`]). Empty for custom models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub benchmarks: Vec<BenchmarkLink>,
     /// ISO-8601 date (or full timestamp) this model was first published,
     /// when known. `None` for most user-added models (no such data exists
     /// for a local file) and for catalog entries the maintainers haven't
@@ -2964,6 +3018,10 @@ mod tests {
             mmproj_sha256: None,
             mtp: false,
             group_id: None,
+            is_default_variant: false,
+            quant_quality: 100,
+            capabilities: vec![],
+            benchmarks: vec![],
             release_date: None,
         }
     }

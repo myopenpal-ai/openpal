@@ -1465,4 +1465,53 @@ describe("Onboarding: picking a different model", () => {
     await click(/Qwen 3 4B/);
     expect(await screen.findByRole("heading", { name: "Qwen 3 4B" })).toBeInTheDocument();
   });
+
+  it("shows one option per model group, keeping the recommended variant", async () => {
+    // A catalog group with two quantization variants, of which the *default*
+    // (Q4) is not the one the recommendation chose (the lighter Q3).
+    const qwenGroup = (id: string, sizeBytes: number, isDefaultVariant: boolean): ModelSpec => ({
+      ...SPEC,
+      id,
+      groupId: "qwen-3-4b",
+      isDefaultVariant,
+      sizeBytes,
+    });
+    const defaultVariant: ModelInfo = {
+      ...MODEL,
+      isRecommended: false,
+      spec: qwenGroup("qwen3-4b", 4 * 1024 ** 3, true),
+    };
+    const recommendedVariant: ModelInfo = {
+      ...MODEL,
+      isRecommended: true,
+      spec: qwenGroup("qwen3-4b-q3", 3 * 1024 ** 3, false),
+    };
+    useStore.setState({
+      models: [defaultVariant, recommendedVariant, ALT],
+      report: {
+        hardware: HARDWARE,
+        recommendation: {
+          primaryModelId: "qwen3-4b-q3",
+          headline: "Qwen 3 4B is the best fit for your Mac.",
+          reasons: ["Fits easily in your memory."],
+          ranked: [
+            { modelId: "qwen3-4b", fit: "perfect", why: "Fits easily in your memory." },
+            { modelId: "qwen3-4b-q3", fit: "good", why: "Fits fine." },
+            { modelId: "alt-model", fit: "good", why: "Fits fine." },
+          ],
+        },
+      } as SystemReport,
+    });
+    render(<Onboarding />);
+    await toRecommend();
+    await click("Pick a different one");
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".ob-alt-row")).map(
+      (r) => r.textContent ?? "",
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("Recommended");
+    expect(rows[0]).toContain("3 GB");
+    expect(rows[1]).toContain("Alt Model 1B");
+  });
 });

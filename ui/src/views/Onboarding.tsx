@@ -14,6 +14,7 @@ import {
   ramLabel,
   totalModelSizeBytes,
 } from "../lib/format";
+import { dedupeRankedByGroup } from "../lib/modelList";
 import { normalizeTheme } from "../lib/theme";
 import type { ModelInfo } from "../lib/types";
 import { useStore } from "../state/store";
@@ -144,7 +145,13 @@ export default function Onboarding() {
 
   // "Pick a different one" lists the recommended model first, then every other
   // model that fits, so the recommendation reads as one option among equals.
-  const ranked = report?.recommendation.ranked ?? [];
+  // A catalog model can have several quantization variants; collapse them to
+  // one option per group, keeping the variant recommendation actually chose.
+  const ranked = dedupeRankedByGroup(
+    report?.recommendation.ranked ?? [],
+    models,
+    recommendedId,
+  );
   const pickerRows = [
     ...ranked.filter((r) => r.modelId === recommendedId),
     ...ranked.filter(

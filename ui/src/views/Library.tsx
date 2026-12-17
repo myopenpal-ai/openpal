@@ -29,6 +29,7 @@ import {
   modelSpeed,
   MODEL_FILTERS,
   MODEL_SORTS,
+  onePerGroup,
   type ModelFilter,
   type ModelSort,
 } from "../lib/modelList";
@@ -226,7 +227,11 @@ export default function Library() {
   // shows — the backend uses the same flag to adopt an already-downloaded,
   // now-decurated catalog model into "your own models" (see `get_models` in
   // crates/app/src/commands.rs) rather than let it vanish.
-  const curated = models.filter((m) => m.spec.curated && !buriedAsTooBig(m));
+  // One curated stop per model group: a catalog group can list several
+  // quantizations, but the beginner picker is "one model, one choice". The
+  // recommended variant represents its group when there is one, else the
+  // group's default variant.
+  const curated = onePerGroup(models.filter((m) => m.spec.curated && !buriedAsTooBig(m)));
   // "All models" (`ModelList` below): the curated picks above (shown there
   // too — this list is meant to be literally comprehensive) plus every
   // model the user brought in themselves — via Discover's Hugging Face

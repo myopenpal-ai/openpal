@@ -1,6 +1,14 @@
 # Catalog model specs — source verification
 
-`crates/core/data/catalog.json`'s `moe`/`paramsB`/`activeParamsB` fields feed directly into the
+`crates/core/data/catalog.json` is a versioned envelope of **model groups**
+(`{ "schemaVersion": 2, "models": [ … ] }`): group metadata is stored once,
+and each group carries a `defaultVariantId` plus a `variants` array of
+downloadable quantization files. `Catalog::load()`
+(`crates/core/src/catalog.rs`) validates the envelope and flattens every
+variant into one runtime `ModelSpec`; the decision record is
+[`design/CATALOG_V2.md`](./design/CATALOG_V2.md).
+
+The catalog's `moe`/`paramsB`/`activeParamsB` fields feed directly into the
 token/sec speed estimate (`ui/src/lib/speedEstimate.ts`, see
 [`SPEED_ESTIMATE_ACCURACY.md`](./design/SPEED_ESTIMATE_ACCURACY.md)): for a MoE entry the estimate scales
 by `activeParamsB / paramsB`, so a wrong active-params figure is a wrong speed estimate by that
@@ -18,6 +26,127 @@ All 19 curated entries checked out. **No `catalog.json` changes were needed** �
 `paramsB`, and `activeParamsB` value already matched its official source (within normal rounding).
 This file exists so that fact is on record with citations, and as a template for verifying any
 model added to the catalog in the future.
+
+## Catalog v2 shape (groups and variants)
+
+The file is one object:
+
+```json
+{
+  "schemaVersion": 2,
+  "models": [
+    {
+      "id": "gemma-4-e4b",
+      "name": "Gemma 4 E4B",
+      "family": "Gemma 4",
+      "publisher": "Google",
+      "description": "…",
+      "strengths": ["…"],
+      "license": "Apache 2.0",
+      "releaseDate": "2026-…",
+      "paramsB": 7.5,
+      "moe": false,
+      "activeParamsB": null,
+      "contextMax": 131072,
+      "qualityScore": 68,
+      "taskScores": { "general": 68, "coding": 66, "writing": 72, "mathScience": 62, "agentic": 64 },
+      "taskDefaults": { "general": { "temperature": 1.0, "topP": 0.95, "topK": 64 } },
+      "taskDefaultsThinking": {},
+      "capabilities": ["reasoning"],
+      "benchmarks": [
+        {
+          "name": "Artificial Analysis model page",
+          "source": "Artificial Analysis",
+          "url": "https://artificialanalysis.ai/models/gemma-4-e4b",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "Gemma-4-E4B"
+        }
+      ],
+      "extraArgs": [],
+      "curated": true,
+      "hidden": false,
+      "vision": true,
+      "mmprojUrl": "https://…",
+      "mmprojFileName": "…",
+      "mmprojSizeBytes": 123,
+      "mmprojSha256": "…",
+      "defaultVariantId": "gemma-4-e4b",
+      "variants": [
+        {
+          "id": "gemma-4-e4b",
+          "quant": "Q4_0",
+          "quantQuality": 99,
+          "url": "https://…",
+          "fileName": "…gguf",
+          "sizeBytes": 4590000000,
+          "sha256": "…",
+          "extraShards": [],
+          "mtp": false
+        },
+        {
+          "id": "gemma-4-e4b-q8-0",
+          "quant": "Q8_0",
+          "quantQuality": 100,
+          "url": "https://…",
+          "fileName": "…gguf",
+          "sizeBytes": 8030000000,
+          "sha256": "…",
+          "extraShards": [],
+          "mtp": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+The field split (see `design/CATALOG_V2.md` §2.1 for the full table):
+
+| Stored once per group | Stored per variant (downloaded file) |
+| --- | --- |
+| `id`, `name`, `family`, `publisher`, `description`, `strengths` | `id`, `quant`, `quantQuality` |
+| `license`, `releaseDate`, `paramsB`, `moe`, `activeParamsB`, `contextMax` | `url`, `fileName`, `sizeBytes`, `sha256`, `extraShards` |
+| `qualityScore`, `taskScores`, `taskDefaults`, `taskDefaultsThinking` | `mtp` |
+| `curated`, `hidden`, `vision`, `mmprojUrl`/`FileName`/`SizeBytes`/`Sha256` | |
+| `capabilities`, `benchmarks`, `extraArgs`, `defaultVariantId`, `variants` | |
+
+- **Id invariant.** The group `id` is the public model id and must equal
+  `defaultVariantId`. The default variant therefore keeps the model's
+  established id (`gemma-4-e4b`, `gpt-oss-20b`, …); non-default variants use
+  `<group-id>-<quant-slug>` (internal lookup keys, never user-facing).
+- **Ordering invariant.** The default variant is listed first;
+  `variants[1..]` are ascending by `total_size_bytes()` (shard 1 + extra
+  shards). The UI's "All models" group row renders `models[0]` as the parent.
+- **Flattening.** `Catalog::load()` produces one `ModelSpec` per variant:
+  `id` = variant id, `group_id` = group id (even for single-variant groups),
+  `isDefaultVariant` = variant id equals `defaultVariantId`, `quantQuality`
+  = variant value or `100` when omitted, `qualityScore =
+  round(group qualityScore × quantQuality / 100)` applied **exactly once**
+  here, and every other group field copied verbatim. Callers never multiply
+  by `quantQuality` again.
+- **`quantQuality`** is a curator-assigned relative retention index (1–100,
+  100 = base-model behavior), not "percent accuracy". It is optional on a
+  single-variant group (omitted = 100, "not measured against siblings") and
+  **required on every variant of a multi-variant group**. The tier anchors
+  and heuristic caveats are recorded in `design/CATALOG_V2.md` §5; per-variant
+  citations for the shipped ladders are added alongside the ladder data.
+- **`capabilities`** are display chips not already covered by structural
+  flags: allowed values `reasoning`, `toolUse`, `multilingual`, `audio`
+  (`vision` and `mtp` stay booleans and are composed into chips separately).
+- **`benchmarks`** are public source **links only** — `name`, `source`, `url`
+  (`https`), `retrievedDate` (`YYYY-MM-DD`), `modelVersion`, and no score
+  field (`deny_unknown_fields` rejects one). Artificial Analysis terms forbid
+  embedding machine-readable results in a distributed product; see
+  `design/CATALOG_V2.md` §6. Task bars remain OpenPal's own `taskScores`.
+- `bundler/src/model.rs` parses the same envelope independently (it does not
+  depend on `openpal-core`): a group id resolves to its default variant, a
+  variant id to itself, and a test parses the real `catalog.json` so schema
+  drift fails `cargo test -p openpal-bundler`.
+- **Validation.** `deny_unknown_fields` on every DTO plus `catalog.rs` tests
+  reject an unsupported `schemaVersion`, a missing/mismatched default
+  variant, duplicate ids or URLs, wrong variant order, missing/out-of-range
+  `quantQuality`, incomplete variant data, and malformed benchmark/capability
+  records.
 
 ## MoE entries (5)
 
@@ -234,5 +363,13 @@ When adding a model to `catalog.json`:
    confusion between similarly-sized releases.
 4. If the official card doesn't state an active-params figure, the GGUF quantizer's own docs
    (Unsloth, ggml-org) are a reasonable secondary source — they usually restate it.
+5. Add the model as a group: put the shared metadata (name, description, task scores, license,
+   vision projector, sampling defaults, capabilities, benchmark links) at group level and list
+   every downloadable file in `variants[]`. Keep the default variant first, give it the group id
+   (`defaultVariantId` must equal it), and verify each variant's `sizeBytes`/`sha256` against the
+   host. A second variant needs its own `quantQuality` (cited here) and an id of
+   `<group-id>-<quant-slug>`.
+6. Run `cargo test -p openpal-core` (validation/embedded-catalog tests) and
+   `cargo test -p openpal-bundler` (parses the real file independently).
 
 Audited 2026-07-19.
