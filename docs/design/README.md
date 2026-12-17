@@ -16,6 +16,7 @@ Read them as **point-in-time records, not specs**:
 | --- | --- |
 | [ACCESSIBILITY_AUDIT.md](ACCESSIBILITY_AUDIT.md) | WCAG 2.2 AA / RGAA audit of the UI |
 | [ACCESSIBILITY_PLAN.md](ACCESSIBILITY_PLAN.md) | Remediation plan for the audit's findings |
+| [CATALOG_V2.md](CATALOG_V2.md) | Spike finding: group/variant catalog schema, quant-quality tiers, benchmark sourcing (issue #189) |
 | [DISK_OFFLOAD.md](DISK_OFFLOAD.md) | Running larger-than-RAM MoE models by streaming weights from disk |
 | [HF_BROWSER.md](HF_BROWSER.md) | The Hugging Face model browser plugin |
 | [MOBILE.md](MOBILE.md) | Extending OpenPal to Android and iOS (roadmap) |
