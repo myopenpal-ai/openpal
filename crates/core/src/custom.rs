@@ -226,6 +226,7 @@ pub fn hf_spec(
         mmproj_sha256: None,
         // No curation pipeline for custom models — same treatment as quality_score: 0.
         task_scores: HashMap::new(),
+        user_task_tags: vec![],
         // Same repo -> same group: adding a second quant from this repo
         // later automatically ties it to this one for the "All models"
         // table's sub-rows (`ModelSpec::group_key`).
@@ -297,6 +298,7 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         mtp: false,
         // No curation pipeline for custom models — same treatment as quality_score: 0.
         task_scores: HashMap::new(),
+        user_task_tags: vec![],
         // A local file has no repo to group by, and no metadata source for
         // when it was published.
         group_id: None,

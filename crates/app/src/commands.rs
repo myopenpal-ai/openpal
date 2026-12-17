@@ -222,8 +222,12 @@ pub async fn get_system_report(state: State<'_, AppState>) -> Result<SystemRepor
             .map_err(internal)?;
     hardware.gpu_name = state.hardware.gpu_name.clone();
     hardware.gpu_vram_bytes = state.hardware.gpu_vram_bytes;
-    let disk_offload = state.settings.lock().await.disk_offload;
-    let recommendation = selection::recommend(&state.catalog, &hardware, disk_offload);
+    let (disk_offload, use_case_profile) = {
+        let settings = state.settings.lock().await;
+        (settings.disk_offload, settings.use_case_profile.clone())
+    };
+    let recommendation =
+        selection::recommend(&state.catalog, &hardware, disk_offload, &use_case_profile);
     Ok(SystemReport {
         hardware,
         recommendation,
@@ -366,10 +370,12 @@ pub async fn get_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, St
 
     let settings_guard = state.settings.lock().await;
     let disk_offload = settings_guard.disk_offload;
+    let use_case_profile = settings_guard.use_case_profile.clone();
     let favorites: std::collections::HashSet<String> =
         settings_guard.favorite_model_ids.iter().cloned().collect();
     drop(settings_guard);
-    let recommendation = selection::recommend(&state.catalog, &hardware, disk_offload);
+    let recommendation =
+        selection::recommend(&state.catalog, &hardware, disk_offload, &use_case_profile);
 
     let mut custom = state.custom.lock().await;
     let mut newly_adopted = false;
@@ -982,6 +988,37 @@ pub async fn backfill_custom_model_metadata(state: State<'_, AppState>) -> Resul
         tracing::info!(updated, "custom model metadata backfill complete");
     }
     Ok(updated)
+}
+
+/// Set the user-declared task tags on one of the user's **custom** models
+/// ("I use this one for writing"). The opt-in smart-model-router reads them
+/// through `ModelInfo.spec.userTaskTags` (`ui/src/lib/triage.ts`, score 50
+/// for a tagged task) so an installed custom model can participate in
+/// "which model should I use" choices.
+///
+/// Deliberately custom-only: a catalog entry's `taskScores` are curated, and
+/// its `userTaskTags` must stay empty. Tags are user input, so this is the
+/// one place that writes them — and they never touch fit, memory, mmproj, or
+/// engine flags (all derived from the file), nor the official download
+/// recommendation (`selection::recommend` only ever sees the catalog).
+/// Duplicates are dropped and the stored order follows [`TaskType::ALL`] so
+/// the JSON and the UI chips stay stable.
+#[tauri::command]
+pub async fn set_custom_model_task_tags(
+    state: State<'_, AppState>,
+    model_id: String,
+    tags: Vec<TaskType>,
+) -> Result<(), String> {
+    let mut custom = state.custom.lock().await;
+    let Some(spec) = custom.all_mut().find(|m| m.id == model_id) else {
+        return Err("That model isn't one of your own, so its tags can't be changed.".to_string());
+    };
+    spec.user_task_tags = TaskType::ALL
+        .into_iter()
+        .filter(|task| tags.contains(task))
+        .collect();
+    save_custom_models(&state, &custom).await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -7797,6 +7834,7 @@ usage: llama-server [options]\n\
             task_defaults: std::collections::HashMap::new(),
             task_defaults_thinking: std::collections::HashMap::new(),
             task_scores: std::collections::HashMap::new(),
+            user_task_tags: vec![],
             source: ModelSource::Catalog,
             local_path: None,
             vision: false,

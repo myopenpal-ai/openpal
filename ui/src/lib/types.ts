@@ -116,6 +116,13 @@ export interface ModelSpec {
    * (possibly `{}`) regardless of whether the plugin is enabled — same
    * posture as `qualityScore`. */
   taskScores: Partial<Record<TaskType, number>>;
+  /** User-declared task tags on a **custom** model ("I use this for
+   * writing") — set through `setCustomModelTaskTags`, never on a catalog
+   * entry. Read only by `triage.ts`'s installed-model ranking (a tagged task
+   * scores 50): an assertion of suitability, not a curated score. Never
+   * affects fit, memory, mmproj, engine flags, or the official download
+   * recommendation. Absent/empty on catalog entries. */
+  userTaskTags?: TaskType[];
   /** Ties multiple quantizations of the same underlying model together for
    * the "All models" table's sub-rows (`views/Library.tsx`). Absent for most
    * entries — every entry is then its own group of one. Use `groupKey` from
@@ -328,8 +335,33 @@ export interface Recommendation {
   primaryModelId: string | null;
   headline: string;
   reasons: string[];
+  /** One entry per model group, best-first (the group's recommended
+   * variant), so consumers never see the same model twice. */
   ranked: RankedModel[];
+  /** The quality/size trade recommendation v2 made for the primary pick;
+   * absent on the legacy (empty-profile) path and for single-variant
+   * groups. Drives `catalog.recommendation.quantWhy`. */
+  primaryTrade?: RecommendedTrade | null;
 }
+
+/** Mirrors Rust `RecommendedTrade`. `lighterThanDefault` means the pick is a
+ * smaller rung than its group's curated default — quality traded for room. */
+export interface RecommendedTrade {
+  quant: string;
+  quantQuality: number;
+  lighterThanDefault: boolean;
+}
+
+/** What the user uses OpenPal for, remembered from onboarding and editable
+ * from the Models page / Settings. Mirrors Rust `UseCaseProfile`. An empty
+ * profile (`tasks: []`, `images: false`) keeps the pre-v2 recommendation
+ * rule. "Images" is a need gated on `ModelSpec.vision`, not a task score. */
+export interface UseCaseProfile {
+  tasks: TaskType[];
+  images: boolean;
+}
+
+export const EMPTY_USE_CASE_PROFILE: UseCaseProfile = { tasks: [], images: false };
 
 export interface SystemReport {
   hardware: HardwareInfo;
@@ -1304,6 +1336,10 @@ export interface Settings {
    * as) means "no custom register": the same request as Natural. Mirrors the
    * Rust `Settings::improve_tone_instructions`. */
   improveToneInstructions: string;
+  /** What the user uses OpenPal for, remembered from onboarding (or edited on
+   * the Models page / in Settings). Drives recommendation v2's task-fit
+   * weighting; an empty profile keeps the pre-v2 ranking rule. */
+  useCaseProfile: UseCaseProfile;
 }
 
 /** The Improve screen's tone picker. `"natural"` is the default and sends

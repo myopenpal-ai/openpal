@@ -493,6 +493,15 @@ If a future model's real agentic/math benchmark results (e.g. a published
 BFCL or GSM8K/MATH score) become available, prefer them over this
 reputation-based estimate and update its `taskScores` entry accordingly.
 
+The same `taskScores` feed recommendation v2's task-fit term for the official
+download pick (`design/CATALOG_V2.md` §7.3: task fit 45%, quality 25%, speed
+20%, fit comfort 10%, gates first). That is why an entry's per-task numbers
+must reflect real relative strengths rather than all clustering near its
+`qualityScore`. Custom models do **not** carry curated `taskScores`; they carry
+the separate, user-declared `userTaskTags` (`set_custom_model_task_tags`), which
+rank installed models in the smart-model router and never affect the official
+download recommendation or any fit/memory/engine field.
+
 ## Verifying a new catalog entry
 
 When adding a model to `catalog.json`:

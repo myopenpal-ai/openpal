@@ -34,15 +34,36 @@
 //!
 //! ## Recommendation
 //!
-//! Among visible models with fit >= Good whose download also fits on disk
-//! (`size_bytes * 1.1 + 1 GB <= free_disk_bytes`), pick the highest
-//! `quality_score`, giving Perfect fits a +8 bonus — at similar quality the
-//! model that leaves more headroom is the kinder default for a beginner's
-//! Mac. Ties go to the smaller (faster) model. If nothing reaches Good, fall
-//! back to the best Tight fit; the smallest model (excluding `DiskSlow`
-//! entries) is the last resort so `primary_model_id` is effectively always
-//! Some. `DiskSlow` is opt-in and intentionally slow, so it is never picked
-//! as the primary recommendation — only surfaced as a selectable option.
+//! Every recommendation first picks **one variant per model group** (a quant
+//! ladder): drop anything the download doesn't fit on disk
+//! (`size_bytes * 1.1 + 1 GB <= free_disk_bytes`), prefer variants with
+//! `fit >= Good`, allow `Tight` only when nothing in the group is `Good`, then
+//! take the highest score. Ties go to the higher `quantQuality`, then the
+//! group's default variant, then the smaller download. `DiskSlow` and
+//! `TooBig` are never auto-picked — `DiskSlow` is opt-in and intentionally
+//! slow, so it is only ever a selectable option.
+//!
+//! **With a remembered use-case profile** (recommendation v2,
+//! [`crate::types::UseCaseProfile`]) the score is a 0-100 composite: task fit
+//! 45% (mean of the model's `task_scores` over the selected tasks), quality
+//! 25% (the catalog's flattened `quality_score` — already quant-adjusted, so
+//! `quantQuality` is *not* applied again), speed 20% (the per-machine
+//! [`crate::speed`] estimate on a saturating "fast enough" scale) and fit
+//! comfort 10%. "Understanding images" is a need, not a task score: it gates
+//! the winner pool on `ModelSpec::vision` whenever an eligible pick can read
+//! images.
+//!
+//! **Without a profile** (the onboarding step was skipped) the pre-v2 score
+//! applies: highest `quality_score`, with a Perfect fit getting a +8 bonus,
+//! and the same #189 tie-breaks. Group winners compete exactly the same way.
+//! If nothing reaches `Good`, the best `Tight` fit wins; the smallest model
+//! (excluding `DiskSlow`) is the last resort so `primary_model_id` is
+//! effectively always Some.
+//!
+//! The returned `ranked` list carries one entry per group (the picked
+//! variant, or the group's least-bad member when nothing fits), best-first,
+//! so "pick a different one" and the smart-model-router never show the same
+//! model twice.
 //!
 //! ## Copy guidelines (IMPORTANT — read by total beginners)
 //!
@@ -57,13 +78,26 @@
 //!   size".
 
 use crate::catalog::Catalog;
-use crate::types::{FitLevel, HardwareInfo, ModelSpec, RankedModel, Recommendation};
+use crate::speed;
+use crate::types::{
+    FitLevel, HardwareInfo, ModelSpec, RankedModel, Recommendation, RecommendedTrade, TaskType,
+    UseCaseProfile,
+};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: f64 = (1024u64 * 1024 * 1024) as f64;
 /// Added to `quality_score` for Perfect fits when picking the primary
-/// recommendation (see module docs).
+/// recommendation on the legacy (empty-profile) path — see the module docs.
 const PERFECT_FIT_BONUS: i32 = 8;
+/// Recommendation v2's weights, applied only when the user has an active
+/// [`UseCaseProfile`]. Task fit 45%, quality 25%, speed 20%, fit comfort 10%
+/// (gates run first). The empty-profile path keeps the pre-v2 rule verbatim.
+const TASK_FIT_WEIGHT: f64 = 0.45;
+const QUALITY_WEIGHT: f64 = 0.25;
+const SPEED_WEIGHT: f64 = 0.20;
+const FIT_COMFORT_WEIGHT: f64 = 0.10;
 /// Share of total RAM a model's working set may use — the rest is left for
 /// the OS and the user's other apps. Mirrored verbatim (same literal value)
 /// by `ui/src/lib/speedEstimate.ts::RAM_CACHEABLE_FRACTION`, which uses it
@@ -179,72 +213,332 @@ fn memory_estimate(spec: &ModelSpec, resident_fraction: f64) -> u64 {
         + 700 * MIB
 }
 
-/// Rank every visible catalog model for this machine and pick the winner.
-/// `ranked` is sorted best-first: fit level desc, then quality desc, then
-/// smaller size first. `disk_offload` is the user's "run huge models from
-/// disk" Settings toggle — see [`fit_for`] and [`FitLevel::DiskSlow`]; a
-/// `DiskSlow` entry is never chosen as `primary_model_id`.
-pub fn recommend(catalog: &Catalog, hw: &HardwareInfo, disk_offload: bool) -> Recommendation {
-    struct Entry<'a> {
-        spec: &'a ModelSpec,
-        fit: FitLevel,
-        why: String,
-    }
+/// One visible catalog entry, ready to rank.
+struct Entry<'a> {
+    spec: &'a ModelSpec,
+    fit: FitLevel,
+    why: String,
+    /// 0-100 on the saturating "fast enough" scale, see [`crate::speed`].
+    speed_score: f64,
+}
 
-    let mut entries: Vec<Entry> = catalog
+/// Recommendation v2's composite for an entry (0-100): task fit 45%, quality
+/// 25%, speed 20%, fit comfort 10%. `quality_score` is already
+/// quant-adjusted at catalog load — this must never multiply by
+/// `quant_quality` again (see `docs/design/CATALOG_V2.md` §5.5).
+fn composite_score(entry: &Entry<'_>, profile: &UseCaseProfile) -> f64 {
+    let task_fit = if profile.tasks.is_empty() {
+        0.0
+    } else {
+        let sum: u32 = profile
+            .tasks
+            .iter()
+            .map(|task| u32::from(*entry.spec.task_scores.get(task).unwrap_or(&0)))
+            .sum();
+        sum as f64 / profile.tasks.len() as f64
+    };
+    let comfort = match entry.fit {
+        FitLevel::Perfect => 100.0,
+        FitLevel::Good => 60.0,
+        FitLevel::Tight => 30.0,
+        FitLevel::DiskSlow | FitLevel::TooBig => 0.0,
+    };
+    TASK_FIT_WEIGHT * task_fit
+        + QUALITY_WEIGHT * f64::from(entry.spec.quality_score)
+        + SPEED_WEIGHT * entry.speed_score
+        + FIT_COMFORT_WEIGHT * comfort
+}
+
+/// Preference order for two candidate indices: `Greater` when `a` is the
+/// better pick. Under a use-case profile: composite desc, then the #189
+/// tie-breaks — higher `quantQuality`, the group's default variant, smaller
+/// download. On the legacy path: the v1 score (quality desc) with the same
+/// #189 tie-breaks after it.
+fn preference(entries: &[Entry<'_>], a: usize, b: usize, profile: &UseCaseProfile) -> Ordering {
+    let (ea, eb) = (&entries[a], &entries[b]);
+    if profile.is_active() {
+        composite_score(ea, profile)
+            .total_cmp(&composite_score(eb, profile))
+            .then(ea.spec.quant_quality.cmp(&eb.spec.quant_quality))
+            .then(ea.spec.is_default_variant.cmp(&eb.spec.is_default_variant))
+            .then(eb.spec.total_size_bytes().cmp(&ea.spec.total_size_bytes()))
+    } else {
+        ea.spec
+            .quality_score
+            .cmp(&eb.spec.quality_score)
+            .then(ea.spec.quant_quality.cmp(&eb.spec.quant_quality))
+            .then(ea.spec.is_default_variant.cmp(&eb.spec.is_default_variant))
+            .then(eb.spec.total_size_bytes().cmp(&ea.spec.total_size_bytes()))
+    }
+}
+
+/// The primary pick's order: on the legacy path a Perfect fit gets the +8
+/// head start (today's rule); under a profile the composite already carries
+/// fit comfort, so it is just [`preference`].
+fn primary_preference(
+    entries: &[Entry<'_>],
+    a: usize,
+    b: usize,
+    profile: &UseCaseProfile,
+) -> Ordering {
+    if profile.is_active() {
+        composite_score(&entries[a], profile)
+            .total_cmp(&composite_score(&entries[b], profile))
+            .then(
+                entries[a]
+                    .spec
+                    .quant_quality
+                    .cmp(&entries[b].spec.quant_quality),
+            )
+            .then(
+                entries[a]
+                    .spec
+                    .is_default_variant
+                    .cmp(&entries[b].spec.is_default_variant),
+            )
+            .then(
+                entries[b]
+                    .spec
+                    .total_size_bytes()
+                    .cmp(&entries[a].spec.total_size_bytes()),
+            )
+    } else {
+        let score = |i: usize| {
+            i32::from(entries[i].spec.quality_score)
+                + if entries[i].fit == FitLevel::Perfect {
+                    PERFECT_FIT_BONUS
+                } else {
+                    0
+                }
+        };
+        score(a)
+            .cmp(&score(b))
+            .then(
+                entries[a]
+                    .spec
+                    .quant_quality
+                    .cmp(&entries[b].spec.quant_quality),
+            )
+            .then(
+                entries[a]
+                    .spec
+                    .is_default_variant
+                    .cmp(&entries[b].spec.is_default_variant),
+            )
+            .then(
+                entries[b]
+                    .spec
+                    .total_size_bytes()
+                    .cmp(&entries[a].spec.total_size_bytes()),
+            )
+    }
+}
+
+/// Plain-English names for the use-case chips, used in the recommendation's
+/// `why`/`reasons` bullets. Deliberately no jargon.
+fn task_phrase(tasks: &[TaskType]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for task in tasks {
+        let name = match task {
+            TaskType::General => "everyday questions",
+            TaskType::Coding => "coding and technical work",
+            TaskType::Writing => "writing and editing",
+            TaskType::MathScience => "study, maths and science",
+            TaskType::Agentic => "research and agents",
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Rank every visible catalog model group for this machine and pick the
+/// winner.
+///
+/// **With an active [`UseCaseProfile`]** (recommendation v2): each group's
+/// variant is chosen by the #189 rule — disk gate, then `fit >= Good`
+/// (falling back to `Tight` only when nothing is `Good`), highest
+/// [`composite_score`], then the #189 tie-breaks — and never a `DiskSlow` or
+/// `TooBig` auto-pick. Group winners then compete on the same composite. An
+/// "understanding images" profile gates the winner pool on
+/// [`ModelSpec::vision`] (a need, not a task score) whenever some eligible
+/// pick can read images.
+///
+/// **With an empty profile** (skipped onboarding, pre-existing installs):
+/// the v1 score formula — highest `quality_score` (+8 for a Perfect fit) —
+/// followed by the same #189 tie-breaks, so nothing visibly changes for those
+/// users beyond the group-deduped list and a tie going to the curated default
+/// rather than the smaller file.
+///
+/// `ranked` always carries **one entry per model group** (the group's picked
+/// variant, or its least-bad member for a group nothing fits), so consumers
+/// like onboarding's "pick a different one" and `triage.ts` never show the
+/// same model twice. `disk_offload` is the user's "run huge models from
+/// disk" Settings toggle — see [`fit_for`] and [`FitLevel::DiskSlow`].
+pub fn recommend(
+    catalog: &Catalog,
+    hw: &HardwareInfo,
+    disk_offload: bool,
+    profile: &UseCaseProfile,
+) -> Recommendation {
+    let use_profile = profile.is_active();
+    let entries: Vec<Entry> = catalog
         .visible()
         .map(|spec| {
             let (fit, why) = fit_for(spec, hw, disk_offload);
-            Entry { spec, fit, why }
+            Entry {
+                spec,
+                fit,
+                why,
+                speed_score: speed::speed_score(spec, hw, fit),
+            }
         })
         .collect();
-    entries.sort_by(|a, b| {
-        b.fit
-            .cmp(&a.fit)
-            .then(b.spec.quality_score.cmp(&a.spec.quality_score))
-            .then(a.spec.total_size_bytes().cmp(&b.spec.total_size_bytes()))
-    });
 
     let fits_on_disk =
         |spec: &ModelSpec| spec.total_size_bytes() as f64 * 1.1 + GIB <= hw.free_disk_bytes as f64;
-    // Quality decides, but a Perfect fit gets a head start: at similar quality
-    // the model that leaves more headroom is the kinder default for a
-    // beginner's Mac. Ties go to the smaller (faster) model.
-    let score = |e: &Entry| {
-        i32::from(e.spec.quality_score)
-            + if e.fit == FitLevel::Perfect {
-                PERFECT_FIT_BONUS
-            } else {
-                0
-            }
-    };
-    let best_at_least = |level: FitLevel| {
-        entries
-            .iter()
-            .filter(|e| e.fit >= level && fits_on_disk(e.spec))
-            .max_by(|a, b| {
-                score(a)
-                    .cmp(&score(b))
-                    .then(b.spec.total_size_bytes().cmp(&a.spec.total_size_bytes()))
+
+    // Group indices in first-seen (catalog) order — the default variant is
+    // first per the flattening contract, which keeps group labels stable.
+    let mut group_order: Vec<&str> = Vec::new();
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let key = entry.spec.group_key();
+        groups
+            .entry(key)
+            .or_insert_with(|| {
+                group_order.push(key);
+                Vec::new()
             })
+            .push(i);
+    }
+
+    let best_of = |candidates: &[usize]| {
+        candidates
+            .iter()
+            .copied()
+            .max_by(|&a, &b| preference(&entries, a, b, profile))
     };
 
-    let primary = best_at_least(FitLevel::Good)
-        .or_else(|| best_at_least(FitLevel::Tight))
+    // One pick per group (disk + fit gates, then score + tie-breaks), and a
+    // representative for every group so `ranked` stays complete and
+    // group-deduped even when nothing fits.
+    let mut winners: Vec<usize> = Vec::new();
+    let mut representatives: Vec<usize> = Vec::new();
+    for key in &group_order {
+        let members = groups.get(key).expect("every group key is in the map");
+        let good: Vec<usize> = members
+            .iter()
+            .copied()
+            .filter(|&i| entries[i].fit >= FitLevel::Good && fits_on_disk(entries[i].spec))
+            .collect();
+        let tight: Vec<usize> = members
+            .iter()
+            .copied()
+            .filter(|&i| entries[i].fit == FitLevel::Tight && fits_on_disk(entries[i].spec))
+            .collect();
+        let pick = best_of(&good).or_else(|| best_of(&tight));
+        match pick {
+            Some(i) => {
+                winners.push(i);
+                representatives.push(i);
+            }
+            None => {
+                // No rung is eligible: keep the group visible in `ranked`
+                // (sorted into the tail by fit) rather than dropping it.
+                let rep = members
+                    .iter()
+                    .copied()
+                    .max_by(|&a, &b| {
+                        entries[a]
+                            .fit
+                            .cmp(&entries[b].fit)
+                            .then(preference(&entries, a, b, profile))
+                    })
+                    .expect("a catalog group has at least one variant");
+                representatives.push(rep);
+            }
+        }
+    }
+
+    let vision_gate = |pool: Vec<usize>| -> Vec<usize> {
+        if use_profile && profile.images {
+            let vision: Vec<usize> = pool
+                .iter()
+                .copied()
+                .filter(|&i| entries[i].spec.vision)
+                .collect();
+            if !vision.is_empty() {
+                return vision;
+            }
+        }
+        pool
+    };
+
+    let mut pool: Vec<usize> = winners
+        .iter()
+        .copied()
+        .filter(|&i| entries[i].fit >= FitLevel::Good)
+        .collect();
+    if pool.is_empty() {
+        pool = winners
+            .iter()
+            .copied()
+            .filter(|&i| entries[i].fit == FitLevel::Tight)
+            .collect();
+    }
+    let pool = vision_gate(pool);
+    let primary = pool
+        .iter()
+        .copied()
+        .max_by(|&a, &b| primary_preference(&entries, a, b, profile))
         .or_else(|| {
             // Last resort so `primary_model_id` is effectively always Some —
-            // but never an opt-in tier like DiskSlow (see `is_auto_recommendable`).
-            entries
+            // but never an opt-in tier like DiskSlow (see
+            // `is_auto_recommendable`).
+            let candidates: Vec<usize> = entries
                 .iter()
-                .filter(|e| e.fit.is_auto_recommendable())
-                .min_by_key(|e| e.spec.total_size_bytes())
+                .enumerate()
+                .filter(|(_, entry)| entry.fit.is_auto_recommendable())
+                .map(|(i, _)| i)
+                .collect();
+            vision_gate(candidates)
+                .iter()
+                .copied()
+                .min_by_key(|&i| entries[i].spec.total_size_bytes())
         });
 
+    let trade = primary.and_then(|i| {
+        if !use_profile {
+            return None;
+        }
+        let members = groups.get(entries[i].spec.group_key())?;
+        if members.len() < 2 {
+            return None;
+        }
+        let default = members
+            .iter()
+            .copied()
+            .find(|&m| entries[m].spec.is_default_variant)
+            .unwrap_or(members[0]);
+        Some(RecommendedTrade {
+            quant: entries[i].spec.quant.clone(),
+            quant_quality: entries[i].spec.quant_quality,
+            lighter_than_default: entries[i].spec.total_size_bytes()
+                < entries[default].spec.total_size_bytes(),
+        })
+    });
+
     let headline = match primary {
-        Some(e) if e.fit >= FitLevel::Good => {
+        Some(i) if entries[i].fit >= FitLevel::Good => {
             "Great news! Your computer can run a really capable AI model.".to_string()
         }
-        Some(e) if e.fit == FitLevel::Tight => {
+        Some(i) if entries[i].fit == FitLevel::Tight => {
             "Your computer can run a capable AI model, but it needs most of your memory while it works."
                 .to_string()
         }
@@ -256,26 +550,73 @@ pub fn recommend(catalog: &Catalog, hw: &HardwareInfo, disk_offload: bool) -> Re
     };
 
     let reasons = primary
-        .map(|e| reasons_for(e.spec, e.fit, hw))
+        .map(|i| reasons_for(entries[i].spec, entries[i].fit, hw, profile, trade.as_ref()))
         .unwrap_or_default();
 
+    representatives.sort_by(|&a, &b| {
+        entries[b]
+            .fit
+            .cmp(&entries[a].fit)
+            .then(preference(&entries, a, b, profile).reverse())
+    });
+
     Recommendation {
-        primary_model_id: primary.map(|e| e.spec.id.clone()),
+        primary_model_id: primary.map(|i| entries[i].spec.id.clone()),
         headline,
         reasons,
-        ranked: entries
+        ranked: representatives
             .iter()
-            .map(|e| RankedModel {
-                model_id: e.spec.id.clone(),
-                fit: e.fit,
-                why: e.why.clone(),
+            .map(|&i| RankedModel {
+                model_id: entries[i].spec.id.clone(),
+                fit: entries[i].fit,
+                why: ranked_why(&entries[i], profile, primary == Some(i), trade.as_ref()),
             })
             .collect(),
+        primary_trade: trade,
     }
 }
 
+/// The `why` line for a ranked entry: the fit explanation plus, when the user
+/// has a profile, the plain-language task reason — and, for the primary pick,
+/// the quality/size trade it made.
+fn ranked_why(
+    entry: &Entry<'_>,
+    profile: &UseCaseProfile,
+    is_primary: bool,
+    trade: Option<&RecommendedTrade>,
+) -> String {
+    let mut why = entry.why.clone();
+    if !profile.tasks.is_empty() {
+        why.push_str(&format!(
+            " It's a strong match for {}.",
+            task_phrase(&profile.tasks)
+        ));
+    }
+    if profile.images && entry.spec.vision {
+        why.push_str(" It can also understand images, which you said you'd use.");
+    }
+    if is_primary {
+        if let Some(trade) = trade {
+            if trade.lighter_than_default {
+                why.push_str(
+                    " It's the lighter version of this model: a little less detail, but it leaves more room for your other apps.",
+                );
+            } else {
+                why.push_str(" It's the full-quality version of this model.");
+            }
+        }
+    }
+    why
+}
+
 /// Plain-English bullets explaining the benefit of the chosen model.
-fn reasons_for(spec: &ModelSpec, fit: FitLevel, hw: &HardwareInfo) -> Vec<String> {
+fn reasons_for(
+    spec: &ModelSpec,
+    fit: FitLevel,
+    hw: &HardwareInfo,
+    profile: &UseCaseProfile,
+    trade: Option<&RecommendedTrade>,
+) -> Vec<String> {
     let ram_gb = friendly_ram_gb(hw.total_ram_bytes);
     let room = match fit {
         FitLevel::Perfect => "with plenty of room left for your other apps",
@@ -301,6 +642,23 @@ fn reasons_for(spec: &ModelSpec, fit: FitLevel, hw: &HardwareInfo) -> Vec<String
             friendly_size(spec.total_size_bytes())
         ),
     ];
+    if !profile.tasks.is_empty() {
+        reasons.push(format!(
+            "You said you'd use OpenPal for {}. This model is one of the best matches for that on your computer.",
+            task_phrase(&profile.tasks)
+        ));
+    }
+    if profile.images && spec.vision {
+        reasons.push("It can also understand images, which you said you'd use.".to_string());
+    }
+    if let Some(trade) = trade {
+        reasons.push(if trade.lighter_than_default {
+            "It's the lighter version of this model: a little less detail, but it leaves more room for your other apps."
+                .to_string()
+        } else {
+            "It's the full-quality version of this model.".to_string()
+        });
+    }
     if spec.moe {
         reasons.push(
             "Its clever, efficient design makes it surprisingly fast for its size.".to_string(),
@@ -353,6 +711,32 @@ fn friendly_size(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    fn use_cases(tasks: &[TaskType]) -> UseCaseProfile {
+        UseCaseProfile {
+            tasks: tasks.to_vec(),
+            images: false,
+        }
+    }
+
+    fn gib(n: u64) -> u64 {
+        n * 1024 * 1024 * 1024
+    }
+
+    fn ranked_for_group<'a>(
+        catalog: &Catalog,
+        rec: &'a Recommendation,
+        group_key: &str,
+    ) -> &'a RankedModel {
+        rec.ranked
+            .iter()
+            .find(|row| {
+                catalog
+                    .get(&row.model_id)
+                    .is_some_and(|spec| spec.group_key() == group_key)
+            })
+            .unwrap_or_else(|| panic!("group {group_key} must appear in ranked"))
+    }
+
     fn hw(total_ram_bytes: u64) -> HardwareInfo {
         HardwareInfo {
             chip: "Apple M4".to_string(),
@@ -374,7 +758,12 @@ mod tests {
         // Real value reported by 16 GB Apple hardware (16 GiB), not 16e9:
         // gemma-4-12b rates "Good" here, but the Perfect-fit bonus keeps the
         // roomier qwen3-8b as the kinder default.
-        let rec = recommend(&catalog, &hw(17_179_869_184), false);
+        let rec = recommend(
+            &catalog,
+            &hw(17_179_869_184),
+            false,
+            &UseCaseProfile::default(),
+        );
         assert_eq!(rec.primary_model_id.as_deref(), Some("qwen3-8b"));
 
         let primary = rec
@@ -391,7 +780,12 @@ mod tests {
     #[test]
     fn eight_gb_machine_gets_a_small_model() {
         let catalog = Catalog::load();
-        let rec = recommend(&catalog, &hw(8_589_934_592), false); // 8 GiB
+        let rec = recommend(
+            &catalog,
+            &hw(8_589_934_592),
+            false,
+            &UseCaseProfile::default(),
+        ); // 8 GiB
         assert_eq!(
             rec.primary_model_id.as_deref(),
             Some("qwen3-4b-instruct-2507")
@@ -434,20 +828,40 @@ mod tests {
     }
 
     #[test]
-    fn ranked_is_best_first_complete_and_visible_only() {
+    fn ranked_is_best_first_complete_and_group_deduped() {
         let catalog = Catalog::load();
-        let rec = recommend(&catalog, &hw(16_000_000_000), false);
-
-        assert_eq!(rec.ranked.len(), catalog.visible().count());
-        for ranked in &rec.ranked {
-            let spec = catalog.get(&ranked.model_id).expect("ranked ids exist");
-            assert!(!spec.hidden, "{} is hidden and must not be ranked", spec.id);
-        }
-        for pair in rec.ranked.windows(2) {
-            assert!(
-                pair[0].fit >= pair[1].fit,
-                "ranked must be sorted by fit, best first"
+        let profiles = [
+            UseCaseProfile::default(),
+            UseCaseProfile {
+                tasks: vec![TaskType::Writing],
+                images: false,
+            },
+        ];
+        let groups: std::collections::HashSet<&str> =
+            catalog.visible().map(|s| s.group_key()).collect();
+        for profile in &profiles {
+            let rec = recommend(&catalog, &hw(16_000_000_000), false, profile);
+            assert_eq!(
+                rec.ranked.len(),
+                groups.len(),
+                "ranked carries one entry per model group"
             );
+            let mut seen = std::collections::HashSet::new();
+            for ranked in &rec.ranked {
+                let spec = catalog.get(&ranked.model_id).expect("ranked ids exist");
+                assert!(!spec.hidden, "{} is hidden and must not be ranked", spec.id);
+                assert!(
+                    seen.insert(spec.group_key().to_string()),
+                    "group {} is listed twice",
+                    spec.group_key()
+                );
+            }
+            for pair in rec.ranked.windows(2) {
+                assert!(
+                    pair[0].fit >= pair[1].fit,
+                    "ranked must be sorted by fit, best first"
+                );
+            }
         }
     }
 
@@ -460,7 +874,7 @@ mod tests {
             16_000_000_000,
             64_000_000_000,
         ] {
-            let rec = recommend(&catalog, &hw(total), false);
+            let rec = recommend(&catalog, &hw(total), false, &UseCaseProfile::default());
             assert!(rec.primary_model_id.is_some());
             assert!(!rec.headline.is_empty());
             assert!(!rec.reasons.is_empty());
@@ -472,7 +886,12 @@ mod tests {
     #[test]
     fn tiny_machine_still_gets_a_recommendation() {
         let catalog = Catalog::load();
-        let rec = recommend(&catalog, &hw(3_000_000_000), false);
+        let rec = recommend(
+            &catalog,
+            &hw(3_000_000_000),
+            false,
+            &UseCaseProfile::default(),
+        );
         // Nothing fits, so the smallest visible model is the last resort.
         assert_eq!(rec.primary_model_id.as_deref(), Some("llama-3.2-1b"));
     }
@@ -514,6 +933,7 @@ mod tests {
             task_defaults: std::collections::HashMap::new(),
             task_defaults_thinking: std::collections::HashMap::new(),
             task_scores: std::collections::HashMap::new(),
+            user_task_tags: vec![],
             source: crate::types::ModelSource::Catalog,
             local_path: None,
             vision: false,
@@ -644,7 +1064,12 @@ mod tests {
         let catalog = Catalog::load();
         // Small enough that gpt-oss-20b's full working set doesn't fit, but
         // (once catalog.json carries its activeParamsB) its resident set does.
-        let rec = recommend(&catalog, &hw(8_000_000_000), true);
+        let rec = recommend(
+            &catalog,
+            &hw(8_000_000_000),
+            true,
+            &UseCaseProfile::default(),
+        );
         assert!(
             rec.ranked.iter().any(|r| r.fit == FitLevel::DiskSlow),
             "expected at least one DiskSlow entry at 8GB with disk offload on"
@@ -726,5 +1151,252 @@ mod tests {
             "must reach DiskSlow via the resident-set rule, not Perfect/Good from shard 1 alone"
         );
         assert!(why.contains("disk"));
+    }
+    /// Recommendation v2's snapshot: at least two profiles per memory size,
+    /// asserting the pick and its fit are sane and explainable. Numbers are
+    /// the catalog's real entries and `speed.rs`'s M4 bandwidth (120 GB/s).
+    #[test]
+    fn profile_recommendations_are_sane_across_memory_and_use_cases() {
+        let catalog = Catalog::load();
+        let cases: &[(u64, &[TaskType], &str)] = &[
+            (8, &[TaskType::General], "qwen3-4b-instruct-2507"),
+            (8, &[TaskType::Writing], "gemma-3-4b"),
+            (16, &[TaskType::General], "qwen3-8b"),
+            (16, &[TaskType::Writing], "gemma-4-e4b"),
+            (24, &[TaskType::General], "gpt-oss-20b"),
+            (24, &[TaskType::Writing], "gemma-4-12b"),
+            (32, &[TaskType::General], "qwen3.5-35b-a3b"),
+            (32, &[TaskType::Agentic], "gpt-oss-20b"),
+            (64, &[TaskType::General], "qwen4-35b-a3b"),
+            (64, &[TaskType::Coding], "glm-4.7-flash"),
+        ];
+        for &(ram_gib, tasks, expected) in cases {
+            let profile = use_cases(tasks);
+            let rec = recommend(&catalog, &hw(gib(ram_gib)), false, &profile);
+            assert_eq!(
+                rec.primary_model_id.as_deref(),
+                Some(expected),
+                "{ram_gib} GiB, {tasks:?}"
+            );
+            let primary = rec
+                .ranked
+                .iter()
+                .find(|row| Some(row.model_id.as_str()) == rec.primary_model_id.as_deref())
+                .expect("primary appears in ranked");
+            assert!(
+                primary.fit >= FitLevel::Good,
+                "{ram_gib} GiB: primary must never be Tight/TooBig here"
+            );
+            assert!(primary.why.contains("strong match for"));
+            assert!(rec.reasons.iter().any(|reason| reason.contains("You said")));
+        }
+    }
+
+    /// An "understanding images" profile gates the winner pool on vision
+    /// whenever an eligible pick can read images — on 16 GB the legacy pick
+    /// is the text-only qwen3-8b, the gated one is gemma-4-e4b.
+    #[test]
+    fn an_images_profile_picks_a_vision_model() {
+        let catalog = Catalog::load();
+        let images = UseCaseProfile {
+            tasks: vec![],
+            images: true,
+        };
+        let rec = recommend(&catalog, &hw(gib(16)), false, &images);
+        let primary = catalog
+            .get(rec.primary_model_id.as_deref().expect("a pick"))
+            .expect("primary is a catalog entry");
+        assert!(primary.vision, "{} cannot read images", primary.id);
+        assert_eq!(rec.primary_model_id.as_deref(), Some("gemma-4-e4b"));
+        assert!(rec
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("understand images")));
+    }
+
+    /// The #189 ladder rule in practice: gemma-4-e2b's Q8_0 rung is a
+    /// non-default variant that wins its group on a 16 GB machine, while the
+    /// group's default stays the curated "start here" file.
+    #[test]
+    fn a_group_can_pick_a_non_default_rung() {
+        let catalog = Catalog::load();
+        let rec = recommend(
+            &catalog,
+            &hw(gib(16)),
+            false,
+            &use_cases(&[TaskType::General]),
+        );
+        let row = ranked_for_group(&catalog, &rec, "gemma-4-e2b");
+        assert_eq!(row.model_id, "gemma-4-e2b-q8-0");
+        assert!(!catalog.get(&row.model_id).unwrap().is_default_variant);
+    }
+
+    /// 48 GiB leaves qwen4 only Tight rungs, so its group falls back to the
+    /// lighter one — but the global pick still comes from a group that is
+    /// genuinely Good.
+    #[test]
+    fn a_group_with_only_tight_rungs_falls_back_without_going_primary() {
+        let catalog = Catalog::load();
+        let rec = recommend(
+            &catalog,
+            &hw(gib(48)),
+            false,
+            &use_cases(&[TaskType::General]),
+        );
+        let row = ranked_for_group(&catalog, &rec, "qwen4-35b-a3b");
+        assert_eq!(row.model_id, "qwen4-35b-a3b-ud-q3-k-xl");
+        assert_eq!(row.fit, FitLevel::Tight);
+        let primary = rec
+            .ranked
+            .iter()
+            .find(|r| Some(r.model_id.as_str()) == rec.primary_model_id.as_deref())
+            .unwrap();
+        assert!(primary.fit >= FitLevel::Good);
+    }
+
+    /// A tight disk can push a group to a lighter rung than its default; the
+    /// structured trade tells the UI to say so, and the copy follows.
+    #[test]
+    fn a_disk_gate_can_push_the_pick_to_a_lighter_rung() {
+        let catalog = Catalog::load();
+        let mut machine = hw(gib(64));
+        // Fits UD-Q3_K_XL (30.88 GB × 1.1 + 1 GB ≈ 35.0 GB) but not the
+        // default UD-Q4_K_M (≈ 39.8 GB).
+        machine.free_disk_bytes = 36_000_000_000;
+        let rec = recommend(&catalog, &machine, false, &use_cases(&[TaskType::General]));
+        assert_eq!(
+            rec.primary_model_id.as_deref(),
+            Some("qwen4-35b-a3b-ud-q3-k-xl")
+        );
+        let trade = rec.primary_trade.as_ref().expect("laddered pick");
+        assert!(trade.lighter_than_default);
+        assert_eq!(trade.quant, "UD-Q3_K_XL");
+        assert_eq!(trade.quant_quality, 96);
+        assert!(rec
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("lighter version")));
+    }
+
+    /// `composite_score` reads the flattened `quality_score` only. Two
+    /// identical entries that differ solely in `quant_quality` must score the
+    /// same — applying the index a second time is exactly the double-count
+    /// #190/#192 forbid.
+    #[test]
+    fn composite_never_reapplies_quant_quality() {
+        let catalog = Catalog::load();
+        let spec = catalog
+            .get("qwen4-35b-a3b")
+            .expect("qwen4 is a catalog entry");
+        let mut same = spec.clone();
+        same.quant_quality = 40;
+        let profile = use_cases(&[TaskType::Coding]);
+        let a = Entry {
+            spec,
+            fit: FitLevel::Good,
+            why: String::new(),
+            speed_score: 100.0,
+        };
+        let b = Entry {
+            spec: &same,
+            fit: FitLevel::Good,
+            why: String::new(),
+            speed_score: 100.0,
+        };
+        assert_eq!(composite_score(&a, &profile), composite_score(&b, &profile));
+    }
+
+    /// Even on the legacy (empty-profile) path, a tie in the v1 score follows
+    /// the #189 order: higher `quantQuality`, then the default variant, then
+    /// the smaller download.
+    #[test]
+    fn legacy_ties_follow_the_189_order() {
+        let catalog = Catalog::load();
+        let default = catalog.get("gemma-4-e2b").expect("default variant");
+        let higher = catalog.get("gemma-4-e2b-q8-0").expect("Q8 rung");
+        let mut q4 = default.clone();
+        q4.quality_score = 60;
+        let mut q8 = higher.clone();
+        q8.quality_score = 60;
+        let legacy = UseCaseProfile::default();
+
+        let entries = [
+            Entry {
+                spec: &q8,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+            Entry {
+                spec: &q4,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+        ];
+        // Higher quantQuality beats the default variant despite being larger.
+        assert_eq!(preference(&entries, 0, 1, &legacy), Ordering::Greater);
+
+        // Equal quantQuality: the curated default wins over the smaller file.
+        q4.quant_quality = 100;
+        assert!(q4.is_default_variant);
+        let entries = [
+            Entry {
+                spec: &q8,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+            Entry {
+                spec: &q4,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+        ];
+        assert_eq!(preference(&entries, 1, 0, &legacy), Ordering::Greater);
+
+        // Equal quantQuality and neither is the default: smaller download wins.
+        let mut q8_not_default = q8.clone();
+        q8_not_default.is_default_variant = false;
+        let mut q4_not_default = q4.clone();
+        q4_not_default.is_default_variant = false;
+        let entries = [
+            Entry {
+                spec: &q8_not_default,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+            Entry {
+                spec: &q4_not_default,
+                fit: FitLevel::Perfect,
+                why: String::new(),
+                speed_score: 0.0,
+            },
+        ];
+        assert_eq!(preference(&entries, 1, 0, &legacy), Ordering::Greater);
+    }
+
+    /// User-declared tags are a custom-model field; the catalog must never
+    /// carry one, so recommendation's official download pick cannot be
+    /// steered by them.
+    #[test]
+    fn user_task_tags_never_reach_the_catalog_or_its_pick() {
+        let catalog = Catalog::load();
+        assert!(catalog
+            .all()
+            .iter()
+            .all(|spec| spec.user_task_tags.is_empty()));
+        let rec = recommend(
+            &catalog,
+            &hw(gib(16)),
+            false,
+            &use_cases(&[TaskType::Writing, TaskType::Coding]),
+        );
+        assert!(rec
+            .ranked
+            .iter()
+            .all(|row| catalog.get(&row.model_id).is_some()));
     }
 }

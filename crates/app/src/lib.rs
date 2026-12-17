@@ -212,6 +212,7 @@ pub fn run() {
             commands::list_hf_models,
             commands::add_hf_model,
             commands::backfill_custom_model_metadata,
+            commands::set_custom_model_task_tags,
             commands::search_hf_hub,
             commands::get_hf_model_details,
             commands::get_hf_model_readme,

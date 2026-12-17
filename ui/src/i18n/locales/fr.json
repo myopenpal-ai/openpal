@@ -455,6 +455,10 @@
         "body": "Ces fonctionnalités expérimentales sont activées et cesseront de fonctionner : {{features}}. Elles seront rétablies telles quelles si vous réactivez les fonctionnalités expérimentales.",
         "confirm": "Désactiver"
       }
+    },
+    "useCase": {
+      "label": "Votre usage d'OpenPal",
+      "hint": "Oriente le modèle recommandé vers ces tâches. Modifiable à tout moment."
     }
   },
   "sidebar": {
@@ -881,6 +885,18 @@
       "updateChoice": "Vérifier github.com pour de nouvelles versions après chaque lancement (désactivé par défaut ; modifiable à tout moment dans les Réglages)",
       "sayHello": "Dire bonjour",
       "getStarted": "Commencer"
+    },
+    "useCase": {
+      "title": "À quoi allez-vous utiliser OpenPal ?",
+      "subtitle": "Choisissez ce qui vous ressemble. Vous pourrez changer cela plus tard.",
+      "skip": "Passer pour l'instant",
+      "continue": "Continuer",
+      "chat": "Questions du quotidien et discussion",
+      "writing": "Rédaction et correction",
+      "coding": "Programmation et travail technique",
+      "study": "Études, maths et sciences",
+      "agents": "Recherche, web et agents",
+      "images": "Comprendre des images"
     }
   },
   "appLock": {
@@ -1114,6 +1130,12 @@
       "add": "Ajouter",
       "waitingForPick": "En attente de votre choix…",
       "chooseFile": "Choisir un fichier sur votre Mac…"
+    },
+    "useCaseTags": {
+      "title": "À quoi utilisez-vous ce modèle ?",
+      "hint": "Sert uniquement à suggérer ce modèle pour les tâches choisies. Cela ne change pas son fonctionnement.",
+      "edit": "Choisir les usages",
+      "metaLabel": "Usages : {{tags}}"
     }
   },
   "chatView": {
@@ -1457,6 +1479,18 @@
       "notShown": "Image non affichée",
       "notShownNamed": "Image non affichée : {{alt}}",
       "why": "Les images ne sont pas chargées ici : rien n'est envoyé à un autre site."
+    }
+  },
+  "catalog": {
+    "forYou": {
+      "label": "Pour vous",
+      "change": "Modifier votre usage d'OpenPal",
+      "none": "Choisissez votre usage d'OpenPal"
+    },
+    "recommendation": {
+      "quantWhy": "{{quant}} offre la meilleure qualité tout en laissant de la place à vos autres applications.",
+      "lighterVersion": "La version allégée",
+      "fullVersion": "La version complète"
     }
   }
 }

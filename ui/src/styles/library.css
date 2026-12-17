@@ -1530,3 +1530,56 @@
   margin: 0;
   max-width: 320px;
 }
+
+/* "For you" strip above the picker: the remembered use-case profile and the
+   way to change it (views/Library.tsx's `ForYouStrip`). */
+.library-for-you {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-m);
+}
+
+.library-for-you-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.library-for-you-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.library-for-you-none {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.library-for-you-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The quality/size trade of the recommended pick, in plain language
+   (`catalog.recommendation.quantWhy`) — deliberately quieter than `why`,
+   which is about this Mac. */
+.model-quant-why {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}

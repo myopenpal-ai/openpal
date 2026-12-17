@@ -4,6 +4,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import PinPad from "../components/PinPad";
 import ProgressRing from "../components/ProgressRing";
 import ThemePicker from "../components/ThemePicker";
+import UseCasePicker from "../components/UseCasePicker";
 import { api } from "../lib/api";
 import { hasNativeNotifications } from "../lib/appEvents";
 import {
@@ -16,7 +17,9 @@ import {
 } from "../lib/format";
 import { dedupeRankedByGroup } from "../lib/modelList";
 import { normalizeTheme } from "../lib/theme";
-import type { ModelInfo } from "../lib/types";
+import { visionSupported } from "../lib/useCases";
+import { EMPTY_USE_CASE_PROFILE } from "../lib/types";
+import type { ModelInfo, UseCaseProfile } from "../lib/types";
 import { useStore } from "../state/store";
 
 type Scene =
@@ -24,6 +27,7 @@ type Scene =
   | "name"
   | "appearance"
   | "notifications"
+  | "useCase"
   | "scan"
   | "recommend"
   | "download"
@@ -233,7 +237,7 @@ export default function Onboarding() {
   const nativeNotifications = useStore((s) => hasNativeNotifications(s.appInfo));
   // The step's words for Android, which has no desktop and no model events.
   const notificationsContext = useStore((s) => (s.appInfo?.isAndroid ? "mobile" : undefined));
-  const continueFromAppearance = () => setScene(nativeNotifications ? "notifications" : "scan");
+  const continueFromAppearance = () => setScene(nativeNotifications ? "notifications" : "useCase");
 
   // The notifications step: placed before the model setup so the choice is made
   // before the first multi-gigabyte download, the very moment "tell me when
@@ -245,10 +249,36 @@ export default function Onboarding() {
   // Settings says so. Skipping writes nothing:
   // the switch stays off, as it is for everyone who never sees this step.
   const setDesktopNotifications = useStore((s) => s.setDesktopNotifications);
-  const continueFromNotifications = () => setScene("scan");
+  const continueFromNotifications = () => setScene("useCase");
   const enableNotifications = () => {
     void setDesktopNotifications(true);
     continueFromNotifications();
+  };
+
+  // "useCase" scene: the skippable "What will you use OpenPal for?" step,
+  // placed before the scan so the recommendation is ranked with the answer
+  // already saved. Skipping writes nothing (an empty profile keeps the
+  // pre-v2 ranking), and Continue saves then re-fetches the report before
+  // showing it. The images option only appears while a catalog model can
+  // actually read images.
+  const savedUseCaseProfile = useStore(
+    (s) => s.settings?.useCaseProfile ?? EMPTY_USE_CASE_PROFILE,
+  );
+  const [useCaseDraft, setUseCaseDraft] = useState<UseCaseProfile>(savedUseCaseProfile);
+  const [savingUseCase, setSavingUseCase] = useState(false);
+  const useCaseTitleId = useId();
+  const useCaseSubId = useId();
+  const continueFromUseCase = async (profile: UseCaseProfile | null) => {
+    if (savingUseCase) return;
+    if (profile) {
+      setSavingUseCase(true);
+      // `saveSettings` re-ranks the report and the model list itself (see
+      // `state/store.ts`) — the scan scene then reads the profile-weighted
+      // pick, and skipping writes nothing so the legacy ranking stands.
+      await saveSettings({ useCaseProfile: profile });
+      setSavingUseCase(false);
+    }
+    setScene("scan");
   };
 
   // Skip just the model setup (scan → recommend → download) and carry on to the
@@ -424,6 +454,52 @@ export default function Onboarding() {
               {t("onboarding.notifications.enable")}
             </button>
             <SkipButtons onSkipStep={continueFromNotifications} onSkipSetup={askToSkipSetup} />
+          </div>
+        </section>
+      )}
+
+      {scene === "useCase" && (
+        <section className="ob-scene" key="useCase" ref={sceneRef} tabIndex={-1}>
+          <p className="ob-brand ob-appear">OpenPal</p>
+          <h1
+            id={useCaseTitleId}
+            className="ob-title ob-appear"
+            tabIndex={-1}
+            style={{ animationDelay: "0.1s" }}
+          >
+            {t("onboarding.useCase.title")}
+          </h1>
+          <p
+            id={useCaseSubId}
+            className="ob-sub ob-appear"
+            style={{ animationDelay: "0.2s" }}
+          >
+            {t("onboarding.useCase.subtitle")}
+          </p>
+          <div className="ob-appear" style={{ animationDelay: "0.3s" }}>
+            <UseCasePicker
+              value={useCaseDraft}
+              onChange={setUseCaseDraft}
+              showImages={visionSupported(models)}
+              labelledBy={useCaseTitleId}
+              describedBy={useCaseSubId}
+              disabled={savingUseCase}
+            />
+            <div className="ob-appearance-actions">
+              <button
+                className="btn btn-big"
+                disabled={savingUseCase}
+                onClick={() => void continueFromUseCase(useCaseDraft)}
+              >
+                {t("onboarding.useCase.continue")}
+              </button>
+              <SkipButtons
+                disabled={savingUseCase}
+                skipStepLabel={t("onboarding.useCase.skip")}
+                onSkipStep={() => void continueFromUseCase(null)}
+                onSkipSetup={askToSkipSetup}
+              />
+            </div>
           </div>
         </section>
       )}
@@ -772,6 +848,9 @@ function SkipButtons(props: {
   onSkipStep?: () => void;
   onSkipSetup: () => void;
   disabled?: boolean;
+  /** Override the step-skip label for a scene whose ticket copy names it
+   * differently (the use-case step's "Skip for now"). */
+  skipStepLabel?: string;
   /** Fade in, after this many seconds (just after the scene's main button). */
   appear?: number;
 }) {
@@ -788,7 +867,7 @@ function SkipButtons(props: {
           disabled={props.disabled}
           onClick={props.onSkipStep}
         >
-          {t("onboarding.skipStep")}
+          {props.skipStepLabel ?? t("onboarding.skipStep")}
         </button>
       )}
       <button

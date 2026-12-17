@@ -83,6 +83,13 @@ const GENERIC_GPU_BANDWIDTH_GBPS = 300;
  * peak once overhead and non-sequential access are accounted for. */
 const CPU_BANDWIDTH_GBPS = 40;
 
+/** Tokens/sec at (and above) which the recommendation's speed term is
+ * saturated at 100 — a beginner does not benefit from "120 tok/s" beating
+ * "25 tok/s". Mirrors `crates/core/src/speed.rs::FAST_ENOUGH_TOKENS_PER_SEC`;
+ * the Rust side owns the recommendation, this copy is exported for UI copy
+ * and tests that need the same threshold. */
+export const FAST_ENOUGH_TOKENS_PER_SEC = 20;
+
 /** Share of total RAM assumed available to cache a resident model's weight
  * pages once the OS/app/engine's own overhead is accounted for — reused
  * verbatim from `selection.rs::RAM_BUDGET_FRACTION`, the same number that

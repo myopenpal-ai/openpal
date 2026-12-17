@@ -99,6 +99,7 @@ pub mod retention;
 pub mod selection;
 pub mod settings;
 pub mod skills;
+pub mod speed;
 pub mod sse;
 pub mod store;
 pub mod sync;

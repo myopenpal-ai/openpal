@@ -119,6 +119,11 @@ export const SETTINGS_SEARCH_ENTRIES = [
 
   {
     section: "model",
+    label: "settingsSheet.useCase.label",
+    hint: "settingsSheet.useCase.hint",
+  },
+  {
+    section: "model",
     label: "settingsSheet.autoUnload.label",
     hint: "settingsSheet.autoUnload.hint",
   },

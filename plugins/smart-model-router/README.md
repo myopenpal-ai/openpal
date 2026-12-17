@@ -19,6 +19,12 @@ machinery that decides *when* to actually switch) — see §8 of
 its extension for backend-gated capabilities (`PluginManager::capability_enabled`,
 used by `classify_message`).
 
+A user's own models carry no curated `task_scores`; the tasks they set on one
+(`library.useCaseTags`, persisted by `set_custom_model_task_tags`) count as a
+mid-scale 50. A tagged custom model can therefore beat an untagged one for
+that task, while a curated score above 50 still outranks a mere tag. Tags are
+read only here — they never change fit or the official download pick.
+
 It's a plugin (rather than an always-on setting) so multi-model auto-pick
 stays opt-in: OpenPal's default experience is one model, picked/switched by
 hand; Smart Model Router is the escape hatch for anyone who's downloaded several

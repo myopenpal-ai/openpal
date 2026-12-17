@@ -192,6 +192,12 @@ export const api = {
    * composer's model quick-switcher. Device-local. */
   setModelFavorite: (modelId: string, favorite: boolean) =>
     invoke<void>("set_model_favorite", { modelId, favorite }),
+  /** Replace one of the user's **custom** models' user-declared task tags
+   * ("I use this for writing"). Catalog entries are rejected by the backend —
+   * their task scores are curated. Tags only feed the smart-model-router's
+   * installed-model ranking; they never change fit or the download pick. */
+  setCustomModelTaskTags: (modelId: string, tags: TaskType[]) =>
+    invoke<void>("set_custom_model_task_tags", { modelId, tags }),
   /** One-time, best-effort backfill for Hugging Face custom models added
    * before OpenPal tracked group/license/release-date metadata — re-fetches
    * and fills them in for anything still missing it. Naturally idempotent

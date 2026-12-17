@@ -5,12 +5,15 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import FactoryResetConfirm from "../components/FactoryResetConfirm";
 import PinPad from "../components/PinPad";
 import ThemePicker from "../components/ThemePicker";
+import UseCasePicker from "../components/UseCasePicker";
 import { cloudRetentionSentence } from "../i18n/optional";
 import { api } from "../lib/api";
 import { hasNativeNotifications } from "../lib/appEvents";
 import { formatBytesAtLeast, timeAgo } from "../lib/format";
 import { usePluginDisplayName } from "../lib/pluginName";
 import { normalizeTheme, THEMES } from "../lib/theme";
+import { visionSupported } from "../lib/useCases";
+import { EMPTY_USE_CASE_PROFILE } from "../lib/types";
 import type {
   AppLockStatusView,
   BackupFrequency,
@@ -28,6 +31,7 @@ import type {
   RemotePairingRecord,
   Settings,
   ToolGrant,
+  UseCaseProfile,
   VoiceInfo,
   WolStatus,
 } from "../lib/types";
@@ -409,6 +413,7 @@ function VoiceSection({ drafts, setDrafts }: DraftProps) {
  * bringing a model of your own. */
 function ModelSettings({ drafts, setDrafts }: DraftProps) {
   const settings = useStore((s) => s.settings);
+  const models = useStore((s) => s.models);
   const saveSettings = useStore((s) => s.saveSettings);
   const { t } = useTranslation();
   // Defaults to on, 15 minutes; older settings files have no value.
@@ -417,9 +422,41 @@ function ModelSettings({ drafts, setDrafts }: DraftProps) {
   const autoLoadOnStartup = settings?.autoLoadOnStartup ?? true;
   // Off by default; older settings files have no value.
   const customModelsEnabled = settings?.customModelsEnabled ?? false;
+  // The use-case picker saves on every toggle (it is a setting, not sheet
+  // draft), so keep a local copy for an instant checkbox and chain the writes:
+  // two overlapping `saveSettings` calls would each rebuild `Settings` from a
+  // pre-toggle snapshot and one would silently undo the other.
+  const [useCaseDraft, setUseCaseDraft] = useState<UseCaseProfile>(
+    settings?.useCaseProfile ?? EMPTY_USE_CASE_PROFILE,
+  );
+  const useCaseLabelId = useId();
+  const useCaseHintId = useId();
+  const useCaseSave = useRef<Promise<void>>(Promise.resolve());
+  const changeUseCase = (next: UseCaseProfile) => {
+    setUseCaseDraft(next);
+    useCaseSave.current = useCaseSave.current.then(() =>
+      saveSettings({ useCaseProfile: next }),
+    );
+  };
 
   return (
     <>
+      <div className="settings-field">
+        <span id={useCaseLabelId} className="settings-label">
+          {t("settingsSheet.useCase.label")}
+        </span>
+        <span id={useCaseHintId} className="settings-hint">
+          {t("settingsSheet.useCase.hint")}
+        </span>
+        <UseCasePicker
+          value={useCaseDraft}
+          onChange={changeUseCase}
+          showImages={visionSupported(models)}
+          labelledBy={useCaseLabelId}
+          describedBy={useCaseHintId}
+        />
+      </div>
+
       <div className="settings-field">
         <span className="settings-label">{t("settingsSheet.autoUnload.label")}</span>
         <span className="settings-hint">{t("settingsSheet.autoUnload.hint")}</span>
