@@ -437,10 +437,29 @@
         {
           "id": "gemma-4-e2b",
           "quant": "Q4_0",
+          "quantQuality": 99,
           "url": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf",
           "fileName": "gemma-4-E2B-it-Q4_0.gguf",
           "sizeBytes": 2841481184,
           "sha256": "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52"
+        },
+        {
+          "id": "gemma-4-e2b-q8-0",
+          "quant": "Q8_0",
+          "quantQuality": 100,
+          "url": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q8_0.gguf",
+          "fileName": "gemma-4-E2B-it-Q8_0.gguf",
+          "sizeBytes": 4967491520,
+          "sha256": "c36d5e6be0d91124d8b995f5ad4e1ab0d307f6d95cdd08308820350dbd96ad15"
+        }
+      ],
+      "benchmarks": [
+        {
+          "name": "Artificial Analysis model page",
+          "source": "Artificial Analysis",
+          "url": "https://artificialanalysis.ai/models/gemma-4-e2b",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "Gemma 4 E2B"
         }
       ]
     },
@@ -541,10 +560,29 @@
         {
           "id": "gemma-4-e4b",
           "quant": "Q4_0",
+          "quantQuality": 99,
           "url": "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf",
           "fileName": "gemma-4-E4B-it-Q4_0.gguf",
           "sizeBytes": 4590807392,
           "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2"
+        },
+        {
+          "id": "gemma-4-e4b-q8-0",
+          "quant": "Q8_0",
+          "quantQuality": 100,
+          "url": "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q8_0.gguf",
+          "fileName": "gemma-4-E4B-it-Q8_0.gguf",
+          "sizeBytes": 8031237344,
+          "sha256": "49008e7cc7edadf154c8748904a89ee86eb6905d220aac568f6b7b92ca6aa0c6"
+        }
+      ],
+      "benchmarks": [
+        {
+          "name": "Artificial Analysis model page",
+          "source": "Artificial Analysis",
+          "url": "https://artificialanalysis.ai/models/gemma-4-e4b",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "Gemma 4 E4B"
         }
       ]
     },
@@ -753,6 +791,15 @@
           "sizeBytes": 11624759488,
           "sha256": "c27536640e410032865dc68781d80a08b98f8db5e93575919af8ccc0568aeb4f"
         }
+      ],
+      "benchmarks": [
+        {
+          "name": "Artificial Analysis model page",
+          "source": "Artificial Analysis",
+          "url": "https://artificialanalysis.ai/models/gpt-oss-20b",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "gpt-oss-20b"
+        }
       ]
     },
     {
@@ -777,7 +824,6 @@
       "mmprojFileName": "Qwen3.6-27B-mmproj-bf16.gguf",
       "mmprojSizeBytes": 931146304,
       "mmprojSha256": "05353347512982ee62317b9d8c89372bc815f4b4043580e7ef3ad411ec1a1cd3",
-      "curated": true,
       "taskDefaults": {
         "general": {
           "temperature": 0.7,
@@ -883,6 +929,222 @@
           "sizeBytes": 17106773120,
           "sha256": "a7cbd3ecc0e3f9b333edee61ae66bc87ed713c5d49587a8355814722ed329e0f",
           "mtp": true
+        }
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B",
+      "family": "Qwen",
+      "publisher": "Alibaba (Qwen team)",
+      "description": "Alibaba's newest big model: deep, careful answers for coding and complex questions, plus image understanding. It shines on Macs with plenty of memory.",
+      "strengths": [
+        "Top-tier coding",
+        "Deep reasoning"
+      ],
+      "paramsB": 35.0,
+      "moe": true,
+      "activeParamsB": 3.0,
+      "contextMax": 1048576,
+      "qualityScore": 88,
+      "releaseDate": "2026-12-04",
+      "license": "Apache 2.0",
+      "extraArgs": [],
+      "hidden": false,
+      "vision": true,
+      "mmprojUrl": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf",
+      "mmprojFileName": "Qwen4-35B-A3B-mmproj-F16.gguf",
+      "mmprojSizeBytes": 899283200,
+      "mmprojSha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+      "capabilities": [
+        "reasoning",
+        "toolUse"
+      ],
+      "benchmarks": [
+        {
+          "name": "Artificial Analysis model page",
+          "source": "Artificial Analysis",
+          "url": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "Qwen4-35B-A3B"
+        },
+        {
+          "name": "Unsloth Qwen4 GGUF guide (quant benchmarks)",
+          "source": "Unsloth",
+          "url": "https://unsloth.ai/docs/models/qwen4",
+          "retrievedDate": "2026-12-17",
+          "modelVersion": "Qwen4-35B-A3B"
+        }
+      ],
+      "curated": true,
+      "taskDefaults": {
+        "general": {
+          "temperature": 0.7,
+          "topP": 0.8,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 1.5,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "coding": {
+          "temperature": 0.7,
+          "topP": 0.8,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 1.5,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "writing": {
+          "temperature": 0.7,
+          "topP": 0.8,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 1.5,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "mathScience": {
+          "temperature": 0.7,
+          "topP": 0.8,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 1.5,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "agentic": {
+          "temperature": 0.7,
+          "topP": 0.8,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 1.5,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        }
+      },
+      "taskDefaultsThinking": {
+        "general": {
+          "temperature": 1.0,
+          "topP": 0.95,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 0.0,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "coding": {
+          "temperature": 1.0,
+          "topP": 0.95,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 0.0,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "writing": {
+          "temperature": 1.0,
+          "topP": 0.95,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 0.0,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "mathScience": {
+          "temperature": 1.0,
+          "topP": 0.95,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 0.0,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        },
+        "agentic": {
+          "temperature": 1.0,
+          "topP": 0.95,
+          "topK": 20,
+          "minP": 0.0,
+          "repeatPenalty": 1.0,
+          "repeatLastN": 64,
+          "presencePenalty": 0.0,
+          "frequencyPenalty": 0.0,
+          "maxTokens": -1,
+          "seed": -1
+        }
+      },
+      "taskScores": {
+        "general": 86,
+        "coding": 92,
+        "writing": 70,
+        "mathScience": 88,
+        "agentic": 90
+      },
+      "defaultVariantId": "qwen4-35b-a3b",
+      "variants": [
+        {
+          "id": "qwen4-35b-a3b",
+          "quant": "UD-Q4_K_M",
+          "quantQuality": 98,
+          "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+          "fileName": "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+          "sizeBytes": 23664328800,
+          "sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433",
+          "extraShards": [
+            {
+              "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+              "fileName": "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+              "sizeBytes": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ],
+          "mtp": false
+        },
+        {
+          "id": "qwen4-35b-a3b-ud-q3-k-xl",
+          "quant": "UD-Q3_K_XL",
+          "quantQuality": 96,
+          "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+          "fileName": "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+          "sizeBytes": 19360743520,
+          "sha256": "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810",
+          "extraShards": [
+            {
+              "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+              "fileName": "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+              "sizeBytes": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ],
+          "mtp": false
         }
       ]
     },

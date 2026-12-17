@@ -541,23 +541,149 @@ mod tests {
     }
 
     #[test]
-    fn embedded_catalog_group_entries_flatten_with_default_variant_fields() {
+    fn embedded_catalog_flattens_group_entries_with_their_variants() {
         let catalog = Catalog::load();
+        let mut variant_counts: HashMap<&str, usize> = HashMap::new();
         for m in catalog.all() {
-            assert_eq!(
-                m.group_id.as_deref(),
-                Some(m.id.as_str()),
-                "{}: single-variant group's default keeps the group id",
-                m.id
-            );
-            assert!(m.is_default_variant, "{}: is the default variant", m.id);
-            assert_eq!(
-                m.quant_quality, 100,
-                "{}: omitted quantQuality defaults to 100",
-                m.id
-            );
+            let group_id = m
+                .group_id
+                .as_deref()
+                .expect("every flattened entry carries its group id");
+            *variant_counts.entry(group_id).or_default() += 1;
+        }
+
+        for m in catalog.all() {
+            let group_id = m.group_id.as_deref().expect("group id is set");
             assert_eq!(m.source, ModelSource::Catalog);
             assert!(m.local_path.is_none());
+            if m.id == group_id {
+                assert!(
+                    m.is_default_variant,
+                    "{}: the default variant keeps the group id",
+                    m.id
+                );
+                if variant_counts[group_id] == 1 {
+                    assert_eq!(
+                        m.quant_quality, 100,
+                        "{}: omitted quantQuality defaults to 100 on a single-variant group",
+                        m.id
+                    );
+                } else {
+                    assert!(
+                        (1..=100).contains(&m.quant_quality),
+                        "{}: a ladder variant declares its own quantQuality",
+                        m.id
+                    );
+                }
+            } else {
+                assert!(
+                    !m.is_default_variant,
+                    "{}: a non-default variant must not claim the default",
+                    m.id
+                );
+                assert!(
+                    m.id.starts_with(&format!("{group_id}-")),
+                    "{}: non-default variants use <group-id>-<quant-slug>",
+                    m.id
+                );
+                assert!(
+                    (1..=100).contains(&m.quant_quality),
+                    "{}: a ladder variant declares its own quantQuality",
+                    m.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn curated_groups_are_the_expected_four() {
+        let catalog = Catalog::load();
+        let mut curated: Vec<&str> = catalog
+            .all()
+            .iter()
+            .filter(|m| m.curated && m.is_default_variant)
+            .map(|m| m.group_id.as_deref().expect("group id is set"))
+            .collect();
+        curated.sort_unstable();
+        curated.dedup();
+        assert_eq!(
+            curated,
+            vec!["gemma-4-e2b", "gemma-4-e4b", "gpt-oss-20b", "qwen4-35b-a3b"],
+            "the beginner picker has exactly one curated entry per group"
+        );
+
+        let old_qwen = catalog
+            .get("qwen3.6-27b")
+            .expect("qwen3.6-27b stays in the catalog as a non-curated entry");
+        assert!(!old_qwen.curated, "qwen3.6-27b is no longer curated");
+        let new_qwen = catalog
+            .get("qwen4-35b-a3b")
+            .expect("qwen4-35b-a3b is the curated Qwen pick");
+        assert!(new_qwen.curated);
+        assert!(new_qwen.is_default_variant);
+    }
+
+    #[test]
+    fn qwen4_records_its_real_download_shape() {
+        let catalog = Catalog::load();
+        let default = catalog
+            .get("qwen4-35b-a3b")
+            .expect("qwen4-35b-a3b is a catalog entry");
+        assert_eq!(default.params_b, 35.0, "decoder total parameters");
+        assert!(default.moe);
+        assert_eq!(
+            default.active_params_b,
+            Some(3.0),
+            "decoder active parameters"
+        );
+        assert_eq!(default.context_max, 1_048_576);
+        assert!(default.vision);
+        assert!(!default.mtp, "MTP stays off until the #196 bench passes");
+        assert_eq!(default.extra_shards.len(), 1, "decoder + engram shard");
+        assert_eq!(
+            default.total_size_bytes(),
+            35_184_587_040,
+            "UD-Q4_K_M total download"
+        );
+
+        let lighter = catalog
+            .get("qwen4-35b-a3b-ud-q3-k-xl")
+            .expect("the lighter qwen4 rung is in the catalog");
+        assert!(!lighter.is_default_variant);
+        assert_eq!(lighter.quant_quality, 96);
+        assert_eq!(
+            lighter.total_size_bytes(),
+            30_881_001_760,
+            "UD-Q3_K_XL total download"
+        );
+        assert!(!lighter.mtp);
+        assert_eq!(
+            lighter.extra_shards[0].file_name,
+            "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"
+        );
+    }
+
+    /// A group's ladder must stay inside one publisher repository so every
+    /// rung shares the same license and vision projector (CATALOG_V2 §8.2).
+    #[test]
+    fn multi_variant_groups_share_one_publisher_repository() {
+        let catalog = Catalog::load();
+        let mut repos: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for m in catalog.all() {
+            let group_id = m.group_id.as_deref().expect("group id is set");
+            let repo = m
+                .url
+                .split_once("/resolve/")
+                .map(|(prefix, _)| prefix)
+                .expect("catalog urls are Hugging Face resolve urls");
+            repos.entry(group_id).or_default().insert(repo);
+        }
+        for (group_id, repos) in repos {
+            assert_eq!(
+                repos.len(),
+                1,
+                "group {group_id}: every variant must come from one publisher repository, found {repos:?}"
+            );
         }
     }
 
