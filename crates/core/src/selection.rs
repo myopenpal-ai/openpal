@@ -405,6 +405,34 @@ mod tests {
         assert_ne!(primary.fit, FitLevel::TooBig);
     }
 
+    /// qwen4-35b-a3b's engram shard makes Unsloth's "runs on 24 GB" guidance
+    /// wrong for OpenPal, which counts the whole file. The docs publish our
+    /// own estimate instead: the default is Good only at >=64 GiB, and at
+    /// 48 GiB only the lighter rung is Tight rather than TooBig.
+    #[test]
+    fn qwen4_needs_64_gib_for_a_good_fit() {
+        let catalog = Catalog::load();
+        let default = catalog
+            .get("qwen4-35b-a3b")
+            .expect("qwen4-35b-a3b is a catalog entry");
+        let lighter = catalog
+            .get("qwen4-35b-a3b-ud-q3-k-xl")
+            .expect("the lighter qwen4 rung is in the catalog");
+
+        assert_eq!(
+            fit_for(default, &hw(64 * 1024 * 1024 * 1024), false).0,
+            FitLevel::Good
+        );
+        assert_eq!(
+            fit_for(default, &hw(48 * 1024 * 1024 * 1024), false).0,
+            FitLevel::TooBig
+        );
+        assert_eq!(
+            fit_for(lighter, &hw(48 * 1024 * 1024 * 1024), false).0,
+            FitLevel::Tight
+        );
+    }
+
     #[test]
     fn ranked_is_best_first_complete_and_visible_only() {
         let catalog = Catalog::load();

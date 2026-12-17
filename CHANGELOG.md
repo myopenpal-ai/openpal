@@ -27,6 +27,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Loading a model no longer opens a second console window on Windows, and neither launching the app, checking a GPU, updating the engine nor checking Wake-on-LAN flashes one; the engine keeps writing to its log file either way.
 - Voice add-on setup no longer needs Python 3 on your computer: OpenPal brings its own pinned Python and builds the add-on's private environment from it, so setup works on a Mac (or PC) with no system Python at all — and when something does go wrong the message names the real cause instead of blaming your internet connection. A damaged or half-installed add-on environment now repairs itself instead of failing, and add-ons can finally be set up on Windows.
 - Voice typing is live: dictation segments what you say as you speak, shows the words it has agreed on in a preview strip under the composer, drops each finished phrase into your message as it is recognized, and ends by itself after ten seconds of silence. Dictation that failed with a server error on installs whose speech dependencies auto-updated is fixed, and setup now decodes a test clip so a broken speech dependency fails installation instead of every request.
+- The four starter models are refreshed: Qwen4 35B replaces Qwen 3.6 27B as the curated Qwen pick, and each starter model now offers a lighter or sharper version sized to your Mac.
 
 ## [0.2.0] - 2026-11-16
 
