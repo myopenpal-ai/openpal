@@ -522,3 +522,45 @@
   transform: translateX(-50%);
   z-index: 750;
 }
+
+/* Shared "What will you use OpenPal for?" multi-select (components/
+   UseCasePicker.tsx). One compact checkbox list rather than a card grid, so
+   the same six options read identically in onboarding, the Models page's
+   change dialog and Settings → AI model. */
+.use-case-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+  margin-top: 4px;
+}
+
+.use-case-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 14.5px;
+  color: var(--ink);
+  background: var(--paper-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.use-case-option:hover {
+  background: var(--ink-hover);
+}
+
+.use-case-option input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.use-case-option:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}

@@ -432,6 +432,7 @@ fn flatten(group: &CatalogGroup, variant: &CatalogVariant) -> ModelSpec {
         mmproj_sha256: group.mmproj_sha256.clone(),
         mtp: variant.mtp,
         task_scores: group.task_scores.clone(),
+        user_task_tags: vec![],
         group_id: Some(group.id.clone()),
         is_default_variant: variant.id == group.default_variant_id,
         quant_quality,

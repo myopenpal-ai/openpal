@@ -1134,3 +1134,64 @@ describe("AutoDeleteSection", () => {
     expect(useStore.getState().settings?.autoDeleteAfterDays).toBe(90);
   });
 });
+
+describe("Model settings: what you use OpenPal for", () => {
+  beforeEach(() => {
+    saveSettings.mockClear();
+  });
+
+  function renderModel(settings: Partial<Settings>) {
+    useStore.setState({
+      settings: settings as Settings,
+      models: [],
+      plugins: [],
+      saveSettings,
+    });
+    return render(<SettingsSheet section="model" />);
+  }
+
+  it("shows the remembered use cases and saves each toggle at once", async () => {
+    renderModel({ useCaseProfile: { tasks: ["writing"], images: false } });
+
+    expect(screen.getByRole("checkbox", { name: "Writing and editing" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Coding and technical work" })).not.toBeChecked();
+
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Coding and technical work" }),
+    );
+
+    // The checkbox answers immediately, and the write keeps canonical order.
+    expect(
+      screen.getByRole("checkbox", { name: "Coding and technical work" }),
+    ).toBeChecked();
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenCalledWith({
+        useCaseProfile: { tasks: ["writing", "coding"], images: false },
+      }),
+    );
+  });
+
+  it("keeps rapid toggles in order instead of letting one write undo another", async () => {
+    let release: (() => void) | undefined;
+    saveSettings.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    renderModel({ useCaseProfile: { tasks: [], images: false } });
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Writing and editing" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Coding and technical work" }));
+
+    // The second write waits for the first to finish, so it is built on the
+    // settings the first one saved rather than on the pre-toggle snapshot.
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+    release?.();
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenLastCalledWith({
+        useCaseProfile: { tasks: ["writing", "coding"], images: false },
+      }),
+    );
+  });
+});

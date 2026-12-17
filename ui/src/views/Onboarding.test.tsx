@@ -20,6 +20,7 @@ const {
   cancelDownload,
   getSettings,
   getModels,
+  getSystemReport,
   updateSettings,
   notificationPermission,
   requestNotificationPermission,
@@ -29,6 +30,7 @@ const {
   const cancelDownload = vi.fn();
   const getSettings = vi.fn();
   const getModels = vi.fn();
+  const getSystemReport = vi.fn();
   const updateSettings = vi.fn();
   // The OS permission behind the notifications step: turning them on asks
   // (`requestNotificationPermission`) once; nothing here has a reason to merely
@@ -53,6 +55,9 @@ const {
     // `refreshModels` runs after a download failure / completion; return the
     // store's current list so the recommended model stays mounted.
     getModels.mockReset().mockImplementation(async () => useStore.getState().models);
+    // A use-case save re-ranks the report; hand back the seeded one so the
+    // scan scene still has a recommendation to read.
+    getSystemReport.mockReset().mockImplementation(async () => useStore.getState().report);
     updateSettings.mockReset().mockResolvedValue(undefined);
     notificationPermission.mockReset().mockResolvedValue("granted");
     requestNotificationPermission.mockReset().mockResolvedValue("granted");
@@ -63,6 +68,7 @@ const {
     cancelDownload,
     getSettings,
     getModels,
+    getSystemReport,
     updateSettings,
     notificationPermission,
     requestNotificationPermission,
@@ -76,6 +82,7 @@ vi.mock("../lib/api", () => ({
     cancelDownload,
     getSettings,
     getModels,
+    getSystemReport,
     updateSettings,
     notificationPermission,
     requestNotificationPermission,
@@ -214,6 +221,7 @@ const themesWritten = () =>
 const SCAN_HEADING = /^First, let's see what your Mac can\sdo\.$/;
 const APPEARANCE_HEADING = "How should OpenPal look?";
 const NOTIFICATIONS_HEADING = "Want a heads-up?";
+const USE_CASE_HEADING = "What will you use OpenPal for?";
 async function toName() {
   await click("Let's set things up");
   await screen.findByRole("heading", { name: "What should we call you?" });
@@ -231,9 +239,14 @@ async function toNotifications() {
   await skipStep(); // the appearance step's skip: nothing picked, nothing saved
   await screen.findByRole("heading", { name: NOTIFICATIONS_HEADING });
 }
-async function toScan() {
+async function toUseCase() {
   await toNotifications();
   await skipStep(); // the notifications step's skip: left off, nothing saved
+  await screen.findByRole("heading", { name: USE_CASE_HEADING });
+}
+async function toScan() {
+  await toUseCase();
+  await click("Skip for now"); // the use-case step's skip: nothing saved
   await screen.findByRole("heading", { name: SCAN_HEADING });
 }
 async function toRecommend() {
@@ -302,6 +315,7 @@ describe("Onboarding: the two skip buttons", () => {
     ["name", toName],
     ["appearance", toAppearance],
     ["notifications", toNotifications],
+    ["useCase", toUseCase],
     ["scan", toScan],
     ["recommend", toRecommend],
   ])("the %s screen's Skip setup asks first", async (_scene, drive) => {
@@ -848,6 +862,10 @@ describe("Onboarding: the notifications step", () => {
     updateSettings.mock.calls.flatMap(([s]) =>
       s?.desktopNotifications === undefined ? [] : [s.desktopNotifications],
     );
+  const useCaseWritten = () =>
+    updateSettings.mock.calls.flatMap(([s]) =>
+      s?.useCaseProfile === undefined ? [] : [s.useCaseProfile],
+    );
 
   it("comes right after the appearance step and before the hardware scan", async () => {
     render(<Onboarding />);
@@ -875,18 +893,86 @@ describe("Onboarding: the notifications step", () => {
     expect(screen.getByRole("button", { name: "Skip setup" })).toBeEnabled();
   });
 
-  it("Skip this step moves on to the scan and leaves notifications off", async () => {
+  it("Skip this step moves on to the use-case step and leaves notifications off", async () => {
     render(<Onboarding />);
     await toNotifications();
 
     await skipStep();
 
-    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: USE_CASE_HEADING })).toBeInTheDocument();
     noDialog();
     expect(notificationsWritten()).toEqual([]);
     expect(requestNotificationPermission).not.toHaveBeenCalled();
     expect(useStore.getState().settings?.desktopNotifications).not.toBe(true);
     expect(useStore.getState().settings?.onboardingCompleted).not.toBe(true);
+  });
+
+  it("offers the use cases with nothing picked, and no images option without a vision model", async () => {
+    render(<Onboarding />);
+    await toUseCase();
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: USE_CASE_HEADING })).toHaveFocus(),
+    );
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes).toHaveLength(5);
+    for (const box of boxes) expect(box).not.toBeChecked();
+    // `SPEC.vision` is false, so there is no model that could read an image.
+    expect(
+      screen.queryByRole("checkbox", { name: "Understanding images" }),
+    ).not.toBeInTheDocument();
+    // Optional like the steps around it: both ways out are live, and the
+    // whole point is that skipping is a normal answer.
+    expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Skip setup" })).toBeEnabled();
+  });
+
+  it("Continue saves the picked use cases in canonical order before the scan", async () => {
+    render(<Onboarding />);
+    await toUseCase();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Study, math and science" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Writing and editing" }));
+    await click("Continue");
+
+    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(useStore.getState().settings?.useCaseProfile).toEqual({
+        tasks: ["writing", "mathScience"],
+        images: false,
+      }),
+    );
+    expect(useCaseWritten()).toEqual([{ tasks: ["writing", "mathScience"], images: false }]);
+    expect(useStore.getState().settings?.onboardingCompleted).not.toBe(true);
+  });
+
+  it("offers understanding images, and keeps an images-only profile valid", async () => {
+    // Only a model that can actually read images makes the option truthful.
+    useStore.setState({ models: [{ ...MODEL, spec: { ...SPEC, vision: true } }] });
+    render(<Onboarding />);
+    await toUseCase();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Understanding images" }));
+    expect(screen.getByRole("checkbox", { name: "Writing and editing" })).not.toBeChecked();
+    await click("Continue");
+
+    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(useStore.getState().settings?.useCaseProfile).toEqual({
+        tasks: [],
+        images: true,
+      }),
+    );
+  });
+
+  it("Skip for now writes no profile and keeps the pre-v2 recommendation rule", async () => {
+    render(<Onboarding />);
+    await toUseCase();
+
+    await click("Skip for now");
+
+    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(useCaseWritten()).toEqual([]);
   });
 
   it("Turn on notifications saves the choice, asks the OS once, and moves on", async () => {
@@ -895,7 +981,7 @@ describe("Onboarding: the notifications step", () => {
 
     await click("Turn on notifications");
 
-    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: USE_CASE_HEADING })).toBeInTheDocument();
     await waitFor(() => expect(notificationsWritten()).toEqual([true]));
     expect(useStore.getState().settings?.desktopNotifications).toBe(true);
     await waitFor(() => expect(requestNotificationPermission).toHaveBeenCalledTimes(1));
@@ -913,7 +999,7 @@ describe("Onboarding: the notifications step", () => {
 
     await click("Turn on notifications");
 
-    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: USE_CASE_HEADING })).toBeInTheDocument();
     // The store already has the choice, so what follows (Settings) shows it.
     expect(useStore.getState().settings?.desktopNotifications).toBe(true);
   });
@@ -925,7 +1011,7 @@ describe("Onboarding: the notifications step", () => {
 
     await click("Turn on notifications");
 
-    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: USE_CASE_HEADING })).toBeInTheDocument();
     await waitFor(() => expect(useStore.getState().notificationPermission).toBe("denied"));
     expect(useStore.getState().settings?.desktopNotifications).toBe(true);
     expect(useStore.getState().notice).toBeNull();
@@ -954,14 +1040,16 @@ describe("Onboarding: the notifications step", () => {
     expect(screen.queryByText(/in another window/)).not.toBeInTheDocument();
   });
 
-  it("is left out in a build with no OS notifications, where appearance goes straight to the scan", async () => {
+  it("is left out in a build with no OS notifications, where appearance goes straight to the use-case step", async () => {
     useStore.setState({ appInfo: { isAndroid: false, nativeNotifications: false } as AppInfo });
     render(<Onboarding />);
     await toAppearance();
 
     await skipStep();
 
-    expect(await screen.findByRole("heading", { name: SCAN_HEADING })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: USE_CASE_HEADING }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: NOTIFICATIONS_HEADING })).not.toBeInTheDocument();
     expect(notificationsWritten()).toEqual([]);
   });

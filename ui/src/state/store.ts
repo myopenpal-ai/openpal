@@ -594,6 +594,9 @@ interface Store {
   setNotice: (notice: string | null) => void;
 
   refreshModels: () => Promise<void>;
+  /** Re-fetch the system report (hardware + recommendation). Call after a
+   * use-case profile change so the ranked pick and its copy reflect it. */
+  refreshReport: () => Promise<void>;
   startDownload: (modelId: string) => void;
   cancelDownload: (modelId: string) => Promise<void>;
   deleteModel: (modelId: string) => Promise<void>;
@@ -2476,6 +2479,11 @@ export const useStore = create<Store>()((set, get) => ({
     set({ models });
   },
 
+  refreshReport: async () => {
+    const report = await api.getSystemReport();
+    set({ report });
+  },
+
   startDownload: (modelId) => {
     const { downloads } = get();
     if (downloads[modelId]) {
@@ -3649,6 +3657,13 @@ export const useStore = create<Store>()((set, get) => ({
       // settings (temperature, voice sliders, ...) don't affect fit, so this
       // stays targeted rather than refreshing on every save.
       if ("diskOffload" in patch) {
+        void get().refreshModels();
+      }
+      // The use-case profile changes which model the backend recommends (and
+      // so `isRecommended` on the Models page): re-rank rather than leaving a
+      // stale pick on screen.
+      if ("useCaseProfile" in patch) {
+        void get().refreshReport();
         void get().refreshModels();
       }
       // Same resync `loadPlugins` does for `webSearch`: turning agent mode

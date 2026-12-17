@@ -40,6 +40,10 @@ const appearanceHeading = (page: Page) =>
   page.getByRole("heading", { name: "How should OpenPal look?" });
 const notificationsHeading = (page: Page) =>
   page.getByRole("heading", { name: "Want a heads-up?" });
+const useCaseHeading = (page: Page) =>
+  page.getByRole("heading", { name: "What will you use OpenPal for?" });
+const useCaseSkip = (page: Page) =>
+  clickQuiet(page.getByRole("button", { name: "Skip for now" }));
 const scanHeading = (page: Page) =>
   page.getByRole("heading", { name: "First, let's see what your Mac can do." });
 /** One of the appearance step's three options. */
@@ -182,10 +186,17 @@ async function toNotifications(page: Page) {
   await expect(notificationsHeading(page)).toBeVisible();
 }
 
-/** ...and on past the notifications step, left off, to the hardware scan. */
-async function toScan(page: Page) {
+/** ...and on past the notifications step, left off, to the use-case step. */
+async function toUseCase(page: Page) {
   await toNotifications(page);
   await skipStep(page); // the notifications step
+  await expect(useCaseHeading(page)).toBeVisible();
+}
+
+/** ...and on past the use-case step, skipped, to the hardware scan. */
+async function toScan(page: Page) {
+  await toUseCase(page);
+  await useCaseSkip(page); // the use-case step
   await expect(scanHeading(page)).toBeVisible();
 }
 
@@ -595,6 +606,8 @@ test("notifications scene: Skip this step leaves them off all the way into Setti
 
   await skipStep(page);
 
+  await expect(useCaseHeading(page)).toBeVisible();
+  await useCaseSkip(page);
   await expect(scanHeading(page)).toBeVisible();
   expect(savedNotificationFlags(await invokes(page)).filter((on) => on === true)).toEqual([]);
 
@@ -616,7 +629,9 @@ test("notifications scene: Turn on notifications saves it on, asks the OS, and S
 
   await page.getByRole("button", { name: "Turn on notifications" }).click();
 
-  // Straight on to the scan: the choice is saved, nothing waits for the OS.
+  // Straight on to the use-case step: the choice is saved, nothing waits for the OS.
+  await expect(useCaseHeading(page)).toBeVisible();
+  await useCaseSkip(page);
   await expect(scanHeading(page)).toBeVisible();
   await expect.poll(async () => savedNotificationFlags(await invokes(page)).at(-1)).toBe(true);
   // ...and the OS is asked once the choice is safe on disk.
@@ -666,6 +681,8 @@ test("notifications scene: when the OS blocks them, onboarding goes on, the swit
 
   await page.getByRole("button", { name: "Turn on notifications" }).click();
 
+  await expect(useCaseHeading(page)).toBeVisible();
+  await useCaseSkip(page);
   await expect(scanHeading(page)).toBeVisible();
   await skipSetup(page);
   await confirmSkip(page);
@@ -682,6 +699,40 @@ test("notifications scene: when the OS blocks them, onboarding goes on, the swit
   await expect(toggle).toHaveAccessibleDescription(new RegExp(BLOCKED.replace(/\./g, "\\.")));
   await expect(settings.getByRole("alert")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+// The use-case step: optional, remembered, and saved before the scan so the
+// recommendation is scored with the answer already on disk.
+const savedUseCaseProfiles = async (page: Page) =>
+  (await invokes(page))
+    .filter((c) => c.cmd === "update_settings")
+    .map((c) => (c.args?.settings as { useCaseProfile?: unknown } | undefined)?.useCaseProfile)
+    .filter((profile) => profile !== undefined);
+
+test("use-case scene: the picked use cases are saved before the scan", async ({ page }) => {
+  await bootFreshInstall(page, { persist: true });
+  await toUseCase(page);
+
+  await page.getByRole("checkbox", { name: "Writing and editing" }).check();
+  await page.getByRole("checkbox", { name: "Coding and technical work" }).check();
+  await clickQuiet(page.getByRole("button", { name: "Continue" }));
+
+  await expect(scanHeading(page)).toBeVisible();
+  await expect
+    .poll(async () => (await savedUseCaseProfiles(page)).at(-1))
+    .toEqual({ tasks: ["writing", "coding"], images: false });
+});
+
+test("use-case scene: Skip for now writes no profile and keeps the old ranking", async ({
+  page,
+}) => {
+  await bootFreshInstall(page, { persist: true });
+  await toUseCase(page);
+
+  await useCaseSkip(page);
+
+  await expect(scanHeading(page)).toBeVisible();
+  expect(await savedUseCaseProfiles(page)).toEqual([]);
 });
 
 test("notifications scene: Skip setup asks first and leaves them off", async ({ page }) => {

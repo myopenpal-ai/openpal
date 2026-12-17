@@ -249,6 +249,17 @@ pub struct ModelSpec {
     /// pipeline for those.
     #[serde(default)]
     pub task_scores: HashMap<TaskType, u8>,
+    /// User-declared task tags on a *custom* model (Hugging Face or local
+    /// file): the user says "I use this one for writing / coding / …". This
+    /// is deliberately separate from [`Self::task_scores`] (curated 0-100
+    /// scores): a tag is an assertion that the model is suitable for a task,
+    /// not a measured strength. Read only by the opt-in smart-model-router
+    /// ranking (`ui/src/lib/triage.ts`, score 50 for a tagged task) — it
+    /// never touches fit, memory, mmproj, engine flags, or the official
+    /// download recommendation (`crate::selection::recommend` only ever sees
+    /// catalog entries). Always empty for catalog entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_task_tags: Vec<TaskType>,
     /// Ties multiple quantizations of the same underlying model together for
     /// the "All models" table's sub-rows (`ui/src/views/Library.tsx`).
     /// `None` means this entry has no known siblings — most user-added models
@@ -660,6 +671,50 @@ pub struct RankedModel {
     pub why: String,
 }
 
+/// What the user told onboarding they want OpenPal for. Persisted in
+/// [`Settings::use_case_profile`]. An empty profile means the user skipped
+/// the step (or saved no choice yet) and keeps the pre-v2 recommendation
+/// rule — see `crate::selection::recommend`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UseCaseProfile {
+    /// Selected [`TaskType`]s. A model's task fit for recommendation v2 is
+    /// the mean of its `task_scores` over these. Empty is valid (images-only
+    /// profile, or the legacy path).
+    pub tasks: Vec<TaskType>,
+    /// "Understanding images" was selected. Gates the winner pool on
+    /// `ModelSpec::vision` — deliberately not a sixth [`TaskType`] (a need,
+    /// not a task score).
+    pub images: bool,
+}
+
+impl UseCaseProfile {
+    /// Whether the user expressed any preference at all. `false` (the
+    /// default, and what a skipped onboarding step saves) selects the legacy
+    /// recommendation rule so existing users see no change.
+    pub fn is_active(&self) -> bool {
+        self.images || !self.tasks.is_empty()
+    }
+}
+
+/// The quality/size trade the recommendation made for its primary pick,
+/// structured for the frontend's localized copy
+/// (`catalog.recommendation.quantWhy`) instead of a hard-coded English
+/// sentence. `None` on the legacy (empty-profile) path and when the pick is
+/// a group's only variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendedTrade {
+    /// The picked variant's quantization label (e.g. "UD-Q3_K_XL").
+    pub quant: String,
+    /// The picked variant's `quantQuality` retention index (0-100).
+    pub quant_quality: u8,
+    /// True when the pick is a *lighter* rung than its group's default
+    /// variant (smaller total download): the recommendation traded a little
+    /// quality for room. The UI uses this to choose its friendly wording.
+    pub lighter_than_default: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recommendation {
@@ -672,8 +727,13 @@ pub struct Recommendation {
     pub headline: String,
     /// Plain-English bullets explaining the choice (RAM, chip, speed).
     pub reasons: Vec<String>,
-    /// All non-hidden catalog models ranked best-first for this machine.
+    /// One entry per model group, ranked best-first for this machine (the
+    /// group's recommended variant — see `crate::selection::recommend`).
     pub ranked: Vec<RankedModel>,
+    /// The quality/size trade for `primary_model_id`, when recommendation v2
+    /// made one. `None` on the legacy path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_trade: Option<RecommendedTrade>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2091,6 +2151,13 @@ pub struct Settings {
     /// struct-level `#[serde(default)]`) means "no custom register", i.e.
     /// the same request as Natural.
     pub improve_tone_instructions: String,
+    /// What the user uses OpenPal for, remembered from onboarding (or edited
+    /// later from the Models page / Settings). Drives recommendation v2's
+    /// task-fit weighting (`crate::selection::recommend`). Empty — the
+    /// default, and what skipping the onboarding step saves — keeps the
+    /// pre-v2 ranking rule. Carries no hardware fields: hardware is scanned
+    /// once and passed in, never stored here.
+    pub use_case_profile: UseCaseProfile,
 }
 
 impl Default for Settings {
@@ -2133,6 +2200,7 @@ impl Default for Settings {
             desktop_notifications: false,
             auto_delete_after_days: None,
             improve_tone_instructions: String::new(),
+            use_case_profile: UseCaseProfile::default(),
             system_prompt: "You are a friendly, helpful AI assistant running privately on the \
                             user's own computer. Be clear and warm. When the user seems new to a \
                             topic, explain it simply and avoid jargon. Keep answers concise unless \
@@ -3009,6 +3077,7 @@ mod tests {
             task_defaults: HashMap::new(),
             task_defaults_thinking: HashMap::new(),
             task_scores: HashMap::new(),
+            user_task_tags: vec![],
             source: ModelSource::Catalog,
             local_path: None,
             vision: false,

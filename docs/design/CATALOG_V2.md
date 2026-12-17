@@ -507,9 +507,10 @@ For each model group, on the current machine:
 2. **Fit gate.** Prefer variants with `fit ≥ Good` (Perfect or Good). If none
    qualifies, allow `Tight`. Never auto-pick `DiskSlow` or `TooBig`.
 3. **Score.** Among eligible variants take the highest recommendation score.
-   Today that is `qualityScore + 8` for a Perfect fit; #192 replaces it with
-   the task/speed/comfort composite. Because `qualityScore` is already
-   quant-adjusted, the ladder trade is applied once.
+   With an empty use-case profile that is the pre-v2 rule: `qualityScore + 8`
+   for a Perfect fit. With a profile it is the task/speed/comfort composite in
+   §7.3. Because `qualityScore` is already quant-adjusted, the ladder trade is
+   applied once either way.
 4. **Tie-break.** Higher `quantQuality`, then the group's default variant,
    then the smaller download.
 
@@ -519,9 +520,10 @@ recommendation: it is the curation-time "start here" file used by lists that
 have no recommendation (and as the final tie-break). Recommendation may pick
 a lighter or heavier sibling.
 
-Until #192 lands there is no speed term, so a higher rung can win on a 1–2
-point quality edge. That is accepted for the #191 release; #192's speed weight
-is what makes the trade feel right.
+Every ranked row is the group's picked variant, one row per group, so
+onboarding's "pick a different one" and `triage.ts` never list two rungs of the
+same model. Groups with nothing eligible keep their least-bad member in
+`ranked` (sorted into the tail), but never become `primary_model_id`.
 
 ### 7.2 Worked examples
 
@@ -567,6 +569,63 @@ Two more cases show the rule actually moving between rungs:
   non-default pick.
 - **48 GiB.** qwen4 has only Tight variants; the fallback picks UD-Q3_K_XL
   (score 84). The app does not silently jump to a DiskSlow promise.
+
+The tables above use the pre-v2 score on purpose: they isolate the disk and fit
+gates. Which rung a group actually ships as its recommendation once the user
+has a use-case profile is decided by the composite below.
+
+### 7.3 Recommendation v2 composite
+
+Implemented in `crates/core/src/selection.rs`. It applies only when the saved
+`UseCaseProfile` is non-empty; skipping the onboarding step keeps the pre-v2
+score (quality, with the +8 Perfect bonus) and the #189 tie-breaks, so
+existing users see essentially no change: the same picks, now listed one row
+per model group.
+
+```
+composite = 0.45 × task_fit + 0.25 × quality_score
+          + 0.20 × speed_score + 0.10 × fit_comfort
+```
+
+- **task_fit** is the mean of the model's curated `taskScores` over the
+  profile's selected `TaskType`s (0 when only "understanding images" is
+  picked). Ties at the same task fit fall back to `qualityScore`.
+- **quality_score** is the flattened, quant-adjusted value. Multiplying by
+  `quantQuality` again would double-count it (§5.5) — `composite_score`'s test
+  pins this.
+- **speed_score** is `100 × min(1, estimated_tokens_per_sec / 20)` on the
+  shared estimate (`crates/core/src/speed.rs`, mirroring
+  `ui/src/lib/speedEstimate.ts`). The saturating scale is deliberate: a
+  beginner does not benefit from 120 tok/s beating 25 tok/s, and rank
+  normalization inside the candidate set made the smallest model win every
+  time. Tight fits derate through the existing residency miss rate; DiskSlow
+  and TooBig score 0. The estimate is active bytes over memory bandwidth, not
+  "smaller is faster": at the same size an I-quant is ~5–10% slower than a
+  K-quant, and qwen4's engram table means its active-parameter share
+  understates what is read. Both sit inside the saturating ceiling rather than
+  being modeled separately; `SPEED_ESTIMATE_ACCURACY.md` owns that trade-off.
+- **fit_comfort** is Perfect 100, Good 60, Tight 30. Gates run first, so a
+  DiskSlow/TooBig variant can never be a group winner or the primary pick.
+- An **images** profile filters the winner pool to `vision` models whenever at
+  least one eligible pick can read images. It is a need, not a task score, and
+  it never adds a stored hardware field: the scan already happened.
+
+`Recommendation.primary_trade` carries the chosen variant's quant/quality and
+whether it is lighter than the group default, so the UI can explain the trade
+in the user's language (`catalog.recommendation.quantWhy`) instead of printing
+`UD-Q3_K_XL` at a beginner. The same sentence is in the server-side `why` and
+`reasons` bullets.
+
+Custom models never enter this ranking: `recommend()` only reads
+`Catalog::visible()`, so user-declared task tags cannot steer the official
+download pick. They participate only in the opt-in smart-model-router's
+installed-model ranking (`ui/src/lib/triage.ts`, score 50), and never change
+fit, memory, mmproj, or engine flags.
+
+Snapshot coverage: `selection::tests::profile_recommendations_are_sane_across_memory_and_use_cases`
+asserts a sane, explainable pick at 8/16/24/32/64 GiB for at least two
+profiles each; the surrounding tests pin the ladder rule, the images gate, the
+disk-gate trade, and the single application of `quantQuality`.
 
 ## 8. Variant rollout
 

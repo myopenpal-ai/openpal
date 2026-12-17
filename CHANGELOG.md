@@ -10,6 +10,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 ## [Unreleased]
 
 
+
 - Mandatory password encryption: Standard Notes-style per-conversation keys sealed under a password-derived root, a mandatory first-run password on every onboarding path (portable included), and an id-preserving, in-place migration for existing installs.
 - Open the app at launch from the OS keychain without a password: on installed desktop builds a password-protected install unlocks straight in (the OS keychain stands in for the typed password), portable builds still prompt, and a keychain failure always falls back to the password gate.
 - Block the app and engine on unsafe published versions: a manifest-declared minimum supported version and blocked-version list turn the voluntary update dialog into a blocking, non-dismissable gate until a safe version is installed; an unsafe active engine build blocks chat and model usage until the engine is updated.
@@ -28,6 +29,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Voice add-on setup no longer needs Python 3 on your computer: OpenPal brings its own pinned Python and builds the add-on's private environment from it, so setup works on a Mac (or PC) with no system Python at all — and when something does go wrong the message names the real cause instead of blaming your internet connection. A damaged or half-installed add-on environment now repairs itself instead of failing, and add-ons can finally be set up on Windows.
 - Voice typing is live: dictation segments what you say as you speak, shows the words it has agreed on in a preview strip under the composer, drops each finished phrase into your message as it is recognized, and ends by itself after ten seconds of silence. Dictation that failed with a server error on installs whose speech dependencies auto-updated is fixed, and setup now decodes a test clip so a broken speech dependency fails installation instead of every request.
 - The four starter models are refreshed: Qwen4 35B replaces Qwen 3.6 27B as the curated Qwen pick, and each starter model now offers a lighter or sharper version sized to your Mac.
+- The model recommendation now asks what you use OpenPal for and ranks each starter model's quantizations against your answer, estimated speed, quality and comfort — so the suggested download is one that suits your Mac and your work, explained in plain language. Your own added models can be tagged with the tasks you use them for, which the opt-in smart-model router honours when suggesting a model for a task.
 
 ## [0.2.0] - 2026-11-16
 

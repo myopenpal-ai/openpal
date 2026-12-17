@@ -121,4 +121,33 @@ describe("bestModelForTag", () => {
     // spurious suggestion when the primary signal is equal.
     expect(bestModelForTag(models, CODING, "current")).toBeNull();
   });
+
+  it("counts a user-declared task tag on a custom model as a mid-scale score", () => {
+    const current = installed({ id: "current", taskScores: { coding: 30 } });
+    const taggedCustom = installed({
+      id: "my-custom",
+      source: "localFile",
+      taskScores: {},
+      userTaskTags: ["coding"],
+    });
+    // 50 beats 30 by more than the margin, so the user's own model can win…
+    expect(bestModelForTag([current, taggedCustom], CODING, "current")?.spec.id).toBe(
+      "my-custom",
+    );
+
+    // …but a curated score above 50 still outranks a mere tag.
+    const curated = installed({ id: "curated", taskScores: { coding: 90 } });
+    expect(
+      bestModelForTag([current, taggedCustom, curated], CODING, "current")?.spec.id,
+    ).toBe("curated");
+  });
+
+  it("ranks a quant ladder once, keeping its best installed rung", () => {
+    const models = [
+      installed({ id: "light-rung", groupId: "same-model", taskScores: { coding: 40 } }),
+      installed({ id: "heavy-rung", groupId: "same-model", taskScores: { coding: 80 } }),
+      installed({ id: "other", taskScores: { coding: 60 } }),
+    ];
+    expect(bestModelForTag(models, CODING, null)?.spec.id).toBe("heavy-rung");
+  });
 });

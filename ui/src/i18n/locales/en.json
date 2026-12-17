@@ -455,6 +455,10 @@
         "body": "These experimental features are on and will stop working: {{features}}. They'll come back as they were if you turn experimental features on again.",
         "confirm": "Turn off"
       }
+    },
+    "useCase": {
+      "label": "What you use OpenPal for",
+      "hint": "Weights the recommended model toward these tasks. You can change it any time."
     }
   },
   "sidebar": {
@@ -881,6 +885,18 @@
       "updateChoice": "Check github.com for new versions after each launch (off by default; change anytime in Settings)",
       "sayHello": "Say hello",
       "getStarted": "Get started"
+    },
+    "useCase": {
+      "title": "What will you use OpenPal for?",
+      "subtitle": "Pick anything that sounds like you. You can change this later.",
+      "skip": "Skip for now",
+      "continue": "Continue",
+      "chat": "Everyday questions and chat",
+      "writing": "Writing and editing",
+      "coding": "Coding and technical work",
+      "study": "Study, math and science",
+      "agents": "Research, web and agents",
+      "images": "Understanding images"
     }
   },
   "appLock": {
@@ -1114,6 +1130,12 @@
       "add": "Add",
       "waitingForPick": "Waiting for your pick…",
       "chooseFile": "Choose a file on your Mac…"
+    },
+    "useCaseTags": {
+      "title": "What do you use this model for?",
+      "hint": "Only used to suggest this model for the tasks you pick. It doesn't change how the model runs.",
+      "edit": "Set use cases",
+      "metaLabel": "Use cases: {{tags}}"
     }
   },
   "chatView": {
@@ -1457,6 +1479,18 @@
       "notShown": "Image not shown",
       "notShownNamed": "Image not shown: {{alt}}",
       "why": "Images here aren't loaded, so nothing is sent to another site."
+    }
+  },
+  "catalog": {
+    "forYou": {
+      "label": "For you",
+      "change": "Change what you use OpenPal for",
+      "none": "Choose what you use OpenPal for"
+    },
+    "recommendation": {
+      "quantWhy": "{{quant}} gives you the best quality that still leaves room for your other apps.",
+      "lighterVersion": "The lighter version",
+      "fullVersion": "The full-quality version"
     }
   }
 }

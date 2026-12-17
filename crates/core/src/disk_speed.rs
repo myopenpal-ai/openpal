@@ -305,6 +305,7 @@ mod tests {
             task_defaults: std::collections::HashMap::new(),
             task_defaults_thinking: std::collections::HashMap::new(),
             task_scores: std::collections::HashMap::new(),
+            user_task_tags: vec![],
             source: ModelSource::Catalog,
             local_path: None,
             vision: false,

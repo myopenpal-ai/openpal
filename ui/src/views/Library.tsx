@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DiskSlowDialog from "../components/DiskSlowDialog";
+import UseCaseEditorDialog from "../components/UseCaseEditorDialog";
 import { useCloseOnOutside, useCloseOnScroll } from "../components/Dropdown";
 import FavoriteButton from "../components/FavoriteButton";
 import InfoPopover from "../components/InfoPopover";
@@ -34,6 +35,8 @@ import {
   type ModelSort,
 } from "../lib/modelList";
 import type { CloudModelInfo, FitLevel, HfFile, HfListing, ModelInfo } from "../lib/types";
+import { EMPTY_USE_CASE_PROFILE } from "../lib/types";
+import { useCaseLabelKeys, visionSupported } from "../lib/useCases";
 import { activeChatBackend, cloudModelsAvailable, useStore } from "../state/store";
 
 /** Marks models that can read images you attach (vision/multimodal). */
@@ -269,6 +272,8 @@ export default function Library() {
               </button>
             </div>
           </header>
+
+          <ForYouStrip />
 
           <SimpleModelPicker models={curated} />
 
@@ -543,6 +548,59 @@ function AddYourOwnModel() {
           )}
         </div>
       </div>
+    </section>
+  );
+}
+
+/**
+ * "For you" — what the user told onboarding they use OpenPal for, with the
+ * one-click way to change it. Recommendation v2 reads the profile
+ * server-side, so this strip is both the explanation of why the pick above
+ * changed and the only place on the default path to edit it (Settings → AI
+ * model carries the same control for discoverability).
+ *
+ * A skipped or empty profile is a valid state, not an error: it keeps the
+ * pre-v2 ranking and reads as "Choose what you use OpenPal for", so the
+ * strip never nags a beginner who is happy with the default.
+ */
+function ForYouStrip() {
+  const { t } = useTranslation();
+  const settings = useStore((s) => s.settings);
+  const models = useStore((s) => s.models);
+  const saveSettings = useStore((s) => s.saveSettings);
+  const [editing, setEditing] = useState(false);
+  const profile = settings?.useCaseProfile ?? EMPTY_USE_CASE_PROFILE;
+  const labels = useCaseLabelKeys(profile).map((key) => t(key));
+
+  return (
+    <section className="library-for-you" aria-label={t("catalog.forYou.label")}>
+      <div className="library-for-you-body">
+        <span className="library-for-you-label">{t("catalog.forYou.label")}</span>
+        {labels.length === 0 ? (
+          <span className="library-for-you-none">{t("catalog.forYou.none")}</span>
+        ) : (
+          <ul className="library-for-you-chips">
+            {labels.map((label) => (
+              <li key={label} className="badge badge-neutral">
+                {label}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <button className="btn-quiet" type="button" onClick={() => setEditing(true)}>
+        {t("catalog.forYou.change")}
+      </button>
+      {editing && (
+        <UseCaseEditorDialog
+          title={t("onboarding.useCase.title")}
+          hint={t("onboarding.useCase.subtitle")}
+          value={profile}
+          showImages={visionSupported(models)}
+          onSave={(next) => saveSettings({ useCaseProfile: next })}
+          onClose={() => setEditing(false)}
+        />
+      )}
     </section>
   );
 }
@@ -952,6 +1010,11 @@ function ModelCard({ model }: { model: ModelInfo }) {
   const { spec, why, isRecommended } = model;
   const actions = useModelActions(model);
   const { st } = actions;
+  // The quant/size trade recommendation v2 made for its primary pick, in the
+  // user's words rather than "Q4_K_M" (ticket #192's plain-language rule).
+  // Only the recommended card shows it — a card the dial happens to have
+  // selected is not the recommendation.
+  const primaryTrade = useStore((s) => s.report?.recommendation?.primaryTrade);
 
   return (
     <article
@@ -995,6 +1058,17 @@ function ModelCard({ model }: { model: ModelInfo }) {
         ))}
       </div>
       <p className="model-why">{why}</p>
+      {isRecommended && primaryTrade && (
+        <p className="model-quant-why">
+          {t("catalog.recommendation.quantWhy", {
+            quant: t(
+              primaryTrade.lighterThanDefault
+                ? "catalog.recommendation.lighterVersion"
+                : "catalog.recommendation.fullVersion",
+            ),
+          })}
+        </p>
+      )}
       {st.speed > 0 && (
         <p className="model-speed">
           {t("library.speedEstimateLabel", { chip: st.hardware?.chip })}{" "}
@@ -1175,6 +1249,17 @@ function rowTags(
   if (st.isStartupDefault) meta.push(t("library.defaultAtStartup"));
   if (model.spec.curated) meta.push(t("library.list.curatedFlag"));
   else if (st.isCustom) meta.push(t("library.customFlag"));
+  const userTags = useCaseLabelKeys({
+    tasks: model.spec.userTaskTags ?? [],
+    images: false,
+  });
+  if (st.isCustom && userTags.length > 0) {
+    meta.push(
+      t("library.useCaseTags.metaLabel", {
+        tags: userTags.map((key) => t(key)).join(" · "),
+      }),
+    );
+  }
   return { badge: st.inUse ? t("library.inUse") : null, meta };
 }
 
@@ -1186,6 +1271,9 @@ function rowTags(
  */
 function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: boolean }) {
   const { t } = useTranslation();
+  const refreshModels = useStore((s) => s.refreshModels);
+  const setNotice = useStore((s) => s.setNotice);
+  const [editingTags, setEditingTags] = useState(false);
   const { st, dialogs, download, askDelete, removeLabel, removeAriaLabel } =
     useModelActions(model);
   const { spec } = st;
@@ -1263,6 +1351,15 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
       ariaLabel: removeAriaLabel,
       danger: true,
       onClick: askDelete,
+    });
+  }
+  // User-declared task tags only exist on custom models ("I use this one for
+  // writing") — catalog entries carry curated task scores and the backend
+  // rejects tag writes for them.
+  if (st.isCustom && st.installed) {
+    menuItems.push({
+      label: t("library.useCaseTags.edit"),
+      onClick: () => setEditingTags(true),
     });
   }
 
@@ -1375,6 +1472,24 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
         />
       )}
       {dialogs}
+      {editingTags && (
+        <UseCaseEditorDialog
+          title={t("library.useCaseTags.title")}
+          hint={t("library.useCaseTags.hint")}
+          value={{ tasks: spec.userTaskTags ?? [], images: false }}
+          onSave={async (next) => {
+            try {
+              await api.setCustomModelTaskTags(spec.id, next.tasks);
+              await refreshModels();
+            } catch (error) {
+              // The dialog closes either way; a failed write leaves the old
+              // tags in place, so say so rather than pretending it saved.
+              setNotice(String(error));
+            }
+          }}
+          onClose={() => setEditingTags(false)}
+        />
+      )}
     </li>
   );
 }
