@@ -33,6 +33,22 @@ export interface ModelShard {
   sha256: string | null;
 }
 
+/** A source link for a model's benchmark results — deliberately not a score.
+ * Mirrors Rust's `BenchmarkLink` (crates/core/src/types.rs): the catalog
+ * records where a scoreboard can be read, never the numbers themselves. */
+export interface BenchmarkLink {
+  /** Human label, e.g. "Artificial Analysis model page". */
+  name: string;
+  /** Attribution text, e.g. "Artificial Analysis". */
+  source: string;
+  /** Public https page opened in the system browser. */
+  url: string;
+  /** ISO date (`YYYY-MM-DD`) the link/version pairing was checked. */
+  retrievedDate: string;
+  /** The model version the page described on that date. */
+  modelVersion: string;
+}
+
 export interface ModelSpec {
   id: string;
   name: string;
@@ -105,6 +121,19 @@ export interface ModelSpec {
    * entries — every entry is then its own group of one. Use `groupKey` from
    * `lib/format.ts` rather than reading this directly. */
   groupId?: string;
+  /** True when this entry is its catalog group's default variant. Absent on
+   * older fixtures and custom models; read as `?? true` there, so an
+   * ungrouped model still behaves as its own group's default. */
+  isDefaultVariant?: boolean;
+  /** How much of the base model's quality this quantization retains, 0-100.
+   * Absent on older fixtures and custom models; read as `?? 100`. The Rust
+   * side has already folded it into `qualityScore` — never multiply again. */
+  quantQuality?: number;
+  /** Display chips that are not already structural flags (`vision`, `mtp`):
+   * `reasoning`, `toolUse`, `multilingual`, `audio`. Absent for custom models. */
+  capabilities?: string[];
+  /** Source links for benchmark results — never scores. See `BenchmarkLink`. */
+  benchmarks?: BenchmarkLink[];
   /** ISO-8601 date (or full timestamp) this model was first published, when
    * known. Absent for most user-added models and for catalog entries no one
    * has verified a date for — the UI leaves it out (`releaseDateLabel` returns ""). */

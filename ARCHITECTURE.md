@@ -110,11 +110,16 @@ only validates input, calls core, and translates errors into sentences a
 beginner can act on.
 
 **Curated catalog over model search.** Beginners don't want a HuggingFace
-browser. `crates/core/data/catalog.json` is a hand-curated, embedded list of
-13 verified models (URL + exact byte size checked against the host). Selection
+browser. `crates/core/data/catalog.json` is a hand-curated, embedded,
+versioned catalog of **model groups**: each group stores its metadata once and
+lists one or more downloadable quantization variants (URL + exact byte size
+checked against the host). `Catalog::load()` (`catalog.rs`) validates the
+envelope and flattens every variant into the runtime `ModelSpec`, so
+selection, downloads and the UI keep seeing one entry per file. Selection
 (`selection.rs`) estimates each model's working set
 (`weights × 1.10 + KV-cache + 700 MB`) against a budget of 70% of RAM and
-ranks by fit, then hand-curated quality score. All copy it produces is written
+ranks by fit, then hand-curated quality score (already adjusted once for the
+variant's quant quality at flatten time). All copy it produces is written
 for non-technical users.
 
 **Custom models are an escape hatch, not a browser.** Settings → AI model

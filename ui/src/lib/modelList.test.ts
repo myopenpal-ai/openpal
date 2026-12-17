@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   buildModelList,
+  dedupeRankedByGroup,
   filterModels,
   groupModels,
+  onePerGroup,
   sortGroups,
   type SortContext,
 } from "./modelList";
@@ -38,14 +40,19 @@ function spec(overrides: Partial<ModelSpec> & { id: string }): ModelSpec {
 
 function model(
   overrides: Partial<ModelSpec> & { id: string },
-  state: { fit?: FitLevel; favorite?: boolean; status?: ModelInfo["status"] } = {},
+  state: {
+    fit?: FitLevel;
+    favorite?: boolean;
+    status?: ModelInfo["status"];
+    isRecommended?: boolean;
+  } = {},
 ): ModelInfo {
   return {
     spec: spec(overrides),
     status: state.status ?? { type: "notInstalled" },
     fit: state.fit ?? "good",
     why: "",
-    isRecommended: false,
+    isRecommended: state.isRecommended ?? false,
     favorite: state.favorite ?? false,
   };
 }
@@ -284,5 +291,83 @@ describe("buildModelList", () => {
   it("returns an empty list when nothing matches, rather than falling back to everything", () => {
     const models = [model({ id: "a", name: "Gemma" })];
     expect(buildModelList(models, "nothing-matches-this", "all", "recommended", ctx())).toEqual([]);
+  });
+});
+
+describe("onePerGroup", () => {
+  it("keeps one entry per group and prefers the recommended variant", () => {
+    const models = [
+      model({ id: "repo-q4", groupId: "repo", name: "Repo" }),
+      model(
+        { id: "repo-q8", groupId: "repo", name: "Repo", isDefaultVariant: true },
+        { isRecommended: true },
+      ),
+      model({ id: "solo", name: "Solo" }),
+    ];
+
+    expect(onePerGroup(models).map((m) => m.spec.id)).toEqual(["repo-q8", "solo"]);
+  });
+
+  it("falls back to the group's default variant, not merely its first member", () => {
+    const models = [
+      model({ id: "repo-q4", groupId: "repo", name: "Repo", isDefaultVariant: false }),
+      model({ id: "repo-default", groupId: "repo", name: "Repo", isDefaultVariant: true }),
+    ];
+
+    expect(onePerGroup(models).map((m) => m.spec.id)).toEqual(["repo-default"]);
+  });
+
+  it("treats an entry without isDefaultVariant as its own group's default", () => {
+    // Custom models and older fixtures predate the catalog-v2 fields.
+    const models = [
+      model({ id: "custom-a", groupId: "repo", name: "Repo" }),
+      model({ id: "custom-b", groupId: "repo", name: "Repo", isDefaultVariant: false }),
+    ];
+
+    expect(onePerGroup(models).map((m) => m.spec.id)).toEqual(["custom-a"]);
+  });
+});
+
+describe("dedupeRankedByGroup", () => {
+  it("keeps one row per group in rank order", () => {
+    const models = [
+      model({ id: "repo-q4", groupId: "repo" }),
+      model({ id: "repo-q8", groupId: "repo" }),
+      model({ id: "solo" }),
+    ];
+    const ranked = [
+      { modelId: "repo-q4", fit: "perfect" as FitLevel, why: "" },
+      { modelId: "repo-q8", fit: "good" as FitLevel, why: "" },
+      { modelId: "solo", fit: "tight" as FitLevel, why: "" },
+    ];
+
+    expect(dedupeRankedByGroup(ranked, models, "repo-q4").map((r) => r.modelId)).toEqual([
+      "repo-q4",
+      "solo",
+    ]);
+  });
+
+  it("keeps the recommended variant even when a sibling ranks first", () => {
+    const models = [
+      model({ id: "repo-q4", groupId: "repo" }),
+      model({ id: "repo-q8", groupId: "repo" }),
+    ];
+    const ranked = [
+      { modelId: "repo-q4", fit: "perfect" as FitLevel, why: "lighter" },
+      { modelId: "repo-q8", fit: "good" as FitLevel, why: "heavier" },
+    ];
+
+    expect(dedupeRankedByGroup(ranked, models, "repo-q8")).toEqual([
+      { modelId: "repo-q8", fit: "good", why: "heavier" },
+    ]);
+  });
+
+  it("falls back to the row's own id when the model list has not loaded it", () => {
+    const ranked = [
+      { modelId: "a", fit: "good" as FitLevel, why: "" },
+      { modelId: "b", fit: "tight" as FitLevel, why: "" },
+    ];
+
+    expect(dedupeRankedByGroup(ranked, [], null).map((r) => r.modelId)).toEqual(["a", "b"]);
   });
 });

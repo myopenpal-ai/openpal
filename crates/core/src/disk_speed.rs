@@ -314,6 +314,10 @@ mod tests {
             mmproj_sha256: None,
             mtp: false,
             group_id: None,
+            is_default_variant: false,
+            quant_quality: 100,
+            capabilities: vec![],
+            benchmarks: vec![],
             release_date: None,
         }
     }

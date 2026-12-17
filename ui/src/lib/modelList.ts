@@ -11,7 +11,7 @@
 
 import { groupKey, totalModelSizeBytes } from "./format";
 import { estimateTokensPerSec } from "./speedEstimate";
-import type { FitLevel, HardwareInfo, ModelInfo } from "./types";
+import type { FitLevel, HardwareInfo, ModelInfo, RankedModel } from "./types";
 
 export type ModelFilter = "all" | "installed" | "compatible";
 export type ModelSort = "recommended" | "name" | "size" | "speed";
@@ -90,10 +90,10 @@ export function filterModels(
   );
 }
 
-/** Buckets models by `groupKey` — several quantizations of the same Hugging
- * Face repo — preserving each group's first-seen order. Today only user-added
- * HF models ever group: `hf_spec` sets `group_id` to the repo id, while no
- * catalog entry sets one, so every catalog model is its own group of one. */
+/** Buckets models by `groupKey` — several quantizations of the same model
+ * group — preserving each group's first-seen order. Catalog groups always
+ * list their default variant first (crates/core/src/catalog.rs's flattening),
+ * so `group[0]` is the parent row. */
 export function groupModels(models: ModelInfo[]): ModelInfo[][] {
   const order: string[] = [];
   const byKey = new Map<string, ModelInfo[]>();
@@ -193,4 +193,66 @@ export function buildModelList(
   ctx: SortContext,
 ): ModelInfo[][] {
   return sortGroups(groupModels(filterModels(models, query, filter)), sort, ctx);
+}
+
+/** Whether `candidate` should represent its group instead of `current`.
+ * The recommendation wins first (the dial/card should show the variant the
+ * app actually chose); otherwise the group's default variant wins; otherwise
+ * the first-seen member stays. */
+function preferredVariant(candidate: ModelInfo, current: ModelInfo): boolean {
+  if (candidate.isRecommended !== current.isRecommended) {
+    return candidate.isRecommended;
+  }
+  const candidateDefault = candidate.spec.isDefaultVariant ?? true;
+  const currentDefault = current.spec.isDefaultVariant ?? true;
+  return candidateDefault && !currentDefault;
+}
+
+/** One entry per model group, keeping first-seen group order. Used by the
+ * beginner-facing curated picker: it has one stop per model, even when the
+ * catalog lists several quantizations of that model. */
+export function onePerGroup(models: ModelInfo[]): ModelInfo[] {
+  const order: ModelInfo[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const model of models) {
+    const key = groupKey(model.spec);
+    const at = indexByKey.get(key);
+    if (at === undefined) {
+      indexByKey.set(key, order.length);
+      order.push(model);
+      continue;
+    }
+    if (preferredVariant(model, order[at])) {
+      order[at] = model;
+    }
+  }
+  return order;
+}
+
+/** One recommendation row per model group, preserving rank order. Keeps the
+ * group's recommended variant (the one the app actually chose) when
+ * `recommendedId` is a member; otherwise the best-ranked member stands. Used
+ * by onboarding's "pick a different one" list so a quant ladder is one option,
+ * not one option per rung. */
+export function dedupeRankedByGroup(
+  ranked: RankedModel[],
+  models: ModelInfo[],
+  recommendedId: string | null,
+): RankedModel[] {
+  const groupByModelId = new Map(models.map((m) => [m.spec.id, groupKey(m.spec)]));
+  const order: RankedModel[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const row of ranked) {
+    const key = groupByModelId.get(row.modelId) ?? row.modelId;
+    const at = indexByKey.get(key);
+    if (at === undefined) {
+      indexByKey.set(key, order.length);
+      order.push(row);
+      continue;
+    }
+    if (row.modelId === recommendedId) {
+      order[at] = row;
+    }
+  }
+  return order;
 }

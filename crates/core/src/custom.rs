@@ -230,6 +230,10 @@ pub fn hf_spec(
         // later automatically ties it to this one for the "All models"
         // table's sub-rows (`ModelSpec::group_key`).
         group_id: Some(repo_id.to_string()),
+        is_default_variant: false,
+        quant_quality: 100,
+        capabilities: Vec::new(),
+        benchmarks: Vec::new(),
         release_date,
         id,
         mtp: false,
@@ -296,6 +300,10 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         // A local file has no repo to group by, and no metadata source for
         // when it was published.
         group_id: None,
+        is_default_variant: false,
+        quant_quality: 100,
+        capabilities: Vec::new(),
+        benchmarks: Vec::new(),
         release_date: None,
         id,
     }
