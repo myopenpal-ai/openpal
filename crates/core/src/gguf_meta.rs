@@ -87,6 +87,8 @@ pub enum GgufMetaError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GgufMeta {
     pub architecture: Option<String>,
+    /// `<architecture>.context_length` from the header, when present.
+    pub context_length: Option<u32>,
     pub expert_count: Option<u32>,
     pub expert_used_count: Option<u32>,
     /// Sum of every tensor's element count (not byte size) — the model's
@@ -275,6 +277,7 @@ fn parse<R: Read>(r: &mut R) -> Result<GgufMeta, GgufMetaError> {
     }
 
     let mut architecture = None;
+    let mut context_length = None;
     let mut expert_count = None;
     let mut expert_used_count = None;
     for _ in 0..kv_count {
@@ -283,6 +286,8 @@ fn parse<R: Read>(r: &mut R) -> Result<GgufMeta, GgufMetaError> {
         let value = read_value(r, type_tag)?;
         if key == "general.architecture" {
             architecture = value.as_str().map(str::to_string);
+        } else if key.ends_with(".context_length") {
+            context_length = value.as_u64().and_then(|v| u32::try_from(v).ok());
         } else if key.ends_with(".expert_count") {
             expert_count = value.as_u64().map(|v| v as u32);
         } else if key.ends_with(".expert_used_count") {
@@ -329,6 +334,7 @@ fn parse<R: Read>(r: &mut R) -> Result<GgufMeta, GgufMetaError> {
 
     Ok(GgufMeta {
         architecture,
+        context_length,
         expert_count,
         expert_used_count,
         total_params,

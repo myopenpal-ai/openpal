@@ -24,7 +24,10 @@
 //! custom models must never prevent the app from starting.
 
 use crate::huggingface;
-use crate::types::{HfFile, HfModelDetails, ModelShard, ModelSource, ModelSpec};
+use crate::types::{
+    CustomModelEdit, CustomModelMetadata, HfFile, HfModelDetails, ModelShard, ModelSource,
+    ModelSpec, TaskType,
+};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -236,6 +239,7 @@ pub fn hf_spec(
         capabilities: Vec::new(),
         benchmarks: Vec::new(),
         release_date,
+        custom_metadata: Some(CustomModelMetadata::default()),
         id,
         mtp: false,
     }
@@ -255,14 +259,21 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
     // can't be parsed (an unusual file, or a shape this parser doesn't
     // recognize yet). Adding a local file must never fail just because this
     // best-effort detection didn't work.
-    let (params_b, moe, active_params_b) = match crate::gguf_meta::parse_local(path) {
-        Ok(meta) => meta.model_shape(),
-        Err(_) => (
+    let parsed_meta = crate::gguf_meta::parse_local(path).ok();
+    let (params_b, moe, active_params_b) = match parsed_meta.as_ref() {
+        Some(meta) => meta.model_shape(),
+        None => (
             huggingface::estimate_params_b(size_bytes, &quant),
             false,
             None,
         ),
     };
+    let architecture = parsed_meta.as_ref().and_then(|m| m.architecture.clone());
+    let context_max = parsed_meta
+        .as_ref()
+        .and_then(|m| m.context_length)
+        .filter(|n| *n > 0)
+        .unwrap_or(8192);
     ModelSpec {
         name: display_name(&file_name),
         family: "Added by you".to_string(),
@@ -278,7 +289,7 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         quant,
         moe,
         active_params_b,
-        context_max: 8192,
+        context_max,
         quality_score: 0,
         license: "See where you got the file".to_string(),
         extra_args: Vec::new(),
@@ -307,8 +318,138 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         capabilities: Vec::new(),
         benchmarks: Vec::new(),
         release_date: None,
+        custom_metadata: Some(CustomModelMetadata {
+            user_capabilities: Vec::new(),
+            mtp_model_id: None,
+            architecture,
+            mmproj_local_path: None,
+        }),
         id,
     }
+}
+
+/// Server-held draft backing the custom-model editor: either a new file
+/// waiting for its metadata or an existing entry being edited. Lives only in
+/// memory; nothing is persisted or downloaded until save.
+#[derive(Debug, Clone)]
+pub struct CustomModelDraft {
+    pub spec: ModelSpec,
+    pub editing: bool,
+    pub needs_download: bool,
+    pub pending_mmproj: Option<std::path::PathBuf>,
+}
+
+/// Validate and apply the editor's allowlisted metadata to a custom model.
+/// Derived fields (URL/path, size, checksum, quant, parameter shape, context,
+/// architecture, file names) are never touched here. `vision` is the only
+/// engine-affecting field and requires a real local projector file.
+pub fn apply_metadata_edit(spec: &mut ModelSpec, edit: &CustomModelEdit) -> Result<()> {
+    let name = edit.name.trim();
+    if name.is_empty() {
+        return Err(Error::Download("Give this model a name.".to_string()));
+    }
+    if name.chars().count() > 120 {
+        return Err(Error::Download(
+            "That name is too long. Keep it under 120 characters.".to_string(),
+        ));
+    }
+    let description = edit.description.trim();
+    if description.chars().count() > 1200 {
+        return Err(Error::Download(
+            "That description is too long. Keep it under 1200 characters.".to_string(),
+        ));
+    }
+    let publisher = edit.publisher.trim();
+    let family = edit.family.trim();
+    let license = edit.license.trim();
+    if publisher.chars().count() > 120
+        || family.chars().count() > 120
+        || license.chars().count() > 200
+    {
+        return Err(Error::Download(
+            "One of those fields is too long. Keep publisher, family and license short."
+                .to_string(),
+        ));
+    }
+    let release_date = edit
+        .release_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(date) = &release_date {
+        let valid = date.len() >= 10
+            && date.as_bytes().get(4) == Some(&b'-')
+            && date.as_bytes().get(7) == Some(&b'-')
+            && date.chars().take(10).enumerate().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        if !valid {
+            return Err(Error::Download(
+                "Use a release date like 2025-03-14.".to_string(),
+            ));
+        }
+    }
+    let metadata = spec
+        .custom_metadata
+        .get_or_insert_with(CustomModelMetadata::default);
+    let mut caps: Vec<String> = Vec::new();
+    for cap in &edit.capability_tags {
+        if matches!(cap.as_str(), "reasoning" | "toolUse" | "multilingual") && !caps.contains(cap) {
+            caps.push(cap.clone());
+        }
+    }
+    let task_tags: Vec<TaskType> = TaskType::ALL
+        .into_iter()
+        .filter(|task| edit.task_tags.contains(task))
+        .collect();
+    let mtp_model_id = edit
+        .mtp_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if mtp_model_id.as_deref() == Some(spec.id.as_str()) {
+        return Err(Error::Download(
+            "A model can't be linked to itself as its draft model.".to_string(),
+        ));
+    }
+    let has_projector = metadata
+        .mmproj_local_path
+        .as_deref()
+        .is_some_and(|p| std::path::Path::new(p).is_file())
+        || spec.mmproj_file_name.as_deref().is_some();
+    if edit.vision && !has_projector {
+        return Err(Error::Download(
+            "Add the model's vision projector file before enabling images.".to_string(),
+        ));
+    }
+
+    spec.name = name.to_string();
+    spec.description = description.to_string();
+    spec.publisher = publisher.to_string();
+    spec.family = family.to_string();
+    spec.license = license.to_string();
+    spec.release_date = release_date;
+    spec.user_task_tags = task_tags;
+    spec.vision = edit.vision;
+    let metadata = spec
+        .custom_metadata
+        .get_or_insert_with(CustomModelMetadata::default);
+    metadata.user_capabilities = caps;
+    metadata.mtp_model_id = mtp_model_id;
+    Ok(())
+}
+
+/// Validate a picked local projector file before attaching it to a draft.
+/// A projector is a GGUF file; no further shape verification is attempted.
+pub fn validate_projector(path: &Path) -> Result<()> {
+    validate_gguf(path)?;
+    Ok(())
 }
 
 /// Check that `path` is a readable GGUF (magic bytes "GGUF") and return its
@@ -697,5 +838,141 @@ mod tests {
         assert_eq!(slug("Qwen3 4B (v2)"), "qwen3-4b-v2");
         assert_eq!(slug("___"), "model");
         assert_eq!(unique_id("m", &["custom-m", "custom-m-2"]), "custom-m-3");
+    }
+}
+
+#[cfg(test)]
+mod metadata_edit_tests {
+    use super::*;
+    use crate::types::{CustomModelEdit, CustomModelMetadata};
+    use std::io::Write;
+
+    fn edit() -> CustomModelEdit {
+        CustomModelEdit {
+            name: "My model".to_string(),
+            description: "A description".to_string(),
+            publisher: "Me".to_string(),
+            family: "Family".to_string(),
+            license: "MIT".to_string(),
+            release_date: Some("2025-03-14".to_string()),
+            capability_tags: vec!["reasoning".to_string(), "audio".to_string()],
+            task_tags: vec![TaskType::Coding, TaskType::Writing],
+            mtp_model_id: None,
+            vision: false,
+        }
+    }
+
+    fn spec_with_projector(dir: &tempfile::TempDir) -> (ModelSpec, std::path::PathBuf) {
+        let mut spec = local_spec(Path::new("/tmp/model.gguf"), 1, &[]);
+        let projector = dir.path().join("mmproj.gguf");
+        let mut f = std::fs::File::create(&projector).unwrap();
+        f.write_all(b"GGUF").unwrap();
+        spec.custom_metadata = Some(CustomModelMetadata {
+            mmproj_local_path: Some(projector.display().to_string()),
+            ..Default::default()
+        });
+        (spec, projector)
+    }
+
+    #[test]
+    fn metadata_round_trips_and_task_tags_stay_separate() {
+        let mut spec = local_spec(Path::new("/tmp/model.gguf"), 1, &[]);
+        let mut e = edit();
+        e.mtp_model_id = Some("other-model".to_string());
+        apply_metadata_edit(&mut spec, &e).unwrap();
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: ModelSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.name, "My model");
+        assert_eq!(
+            back.user_task_tags,
+            vec![TaskType::Coding, TaskType::Writing]
+        );
+        assert_eq!(back.task_scores.len(), 0);
+        assert!(!back.mtp);
+        let meta = back.custom_metadata.as_ref().unwrap();
+        assert_eq!(meta.user_capabilities, vec!["reasoning"]);
+        assert_eq!(meta.mtp_model_id.as_deref(), Some("other-model"));
+    }
+
+    #[test]
+    fn read_only_derived_fields_cannot_be_changed_by_the_edit_dto() {
+        let mut spec = hf_spec(
+            "owner/repo",
+            "main",
+            &HfFile {
+                path: "model-Q4_K_M.gguf".to_string(),
+                size_bytes: 123,
+                quant: "Q4_K_M".to_string(),
+                sha256: Some("abc".to_string()),
+                extra_shards: vec![],
+            },
+            Some((7.0, true, Some(1.0))),
+            &[],
+            None,
+        );
+        let before = (
+            spec.url.clone(),
+            spec.file_name.clone(),
+            spec.size_bytes,
+            spec.sha256.clone(),
+            spec.quant.clone(),
+            spec.params_b,
+            spec.moe,
+            spec.active_params_b,
+            spec.context_max,
+            spec.source,
+        );
+        let mut e = edit();
+        e.vision = false;
+        apply_metadata_edit(&mut spec, &e).unwrap();
+        assert_eq!(
+            before,
+            (
+                spec.url.clone(),
+                spec.file_name.clone(),
+                spec.size_bytes,
+                spec.sha256.clone(),
+                spec.quant.clone(),
+                spec.params_b,
+                spec.moe,
+                spec.active_params_b,
+                spec.context_max,
+                spec.source,
+            )
+        );
+    }
+
+    #[test]
+    fn edit_dto_rejects_unknown_derived_fields() {
+        let json = serde_json::json!({
+            "name": "x", "description": "", "publisher": "", "family": "",
+            "license": "", "vision": false, "url": "https://evil"
+        });
+        assert!(serde_json::from_value::<CustomModelEdit>(json).is_err());
+    }
+
+    #[test]
+    fn vision_requires_a_real_projector_and_accepts_one_when_attached() {
+        let mut spec = local_spec(Path::new("/tmp/model.gguf"), 1, &[]);
+        let mut e = edit();
+        e.vision = true;
+        let err = apply_metadata_edit(&mut spec, &e).unwrap_err().to_string();
+        assert!(err.contains("projector"));
+        assert!(!spec.vision);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut spec, _) = spec_with_projector(&dir);
+        apply_metadata_edit(&mut spec, &e).unwrap();
+        assert!(spec.vision);
+    }
+
+    #[test]
+    fn old_rows_without_custom_metadata_still_deserialize() {
+        let mut spec = local_spec(Path::new("/tmp/model.gguf"), 1, &[]);
+        spec.custom_metadata = None;
+        let mut value = serde_json::to_value(&spec).unwrap();
+        value.as_object_mut().unwrap().remove("customMetadata");
+        let back: ModelSpec = serde_json::from_value(value).unwrap();
+        assert!(back.custom_metadata.is_none());
     }
 }

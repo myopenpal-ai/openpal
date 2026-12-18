@@ -36,7 +36,7 @@ export function groupCapabilities(spec: ModelSpec): LibraryCapability[] {
   const out: LibraryCapability[] = [];
   if (spec.vision) out.push("vision");
   const present = new Set(
-    (spec.capabilities ?? [])
+    [...(spec.capabilities ?? []), ...(spec.customMetadata?.userCapabilities ?? [])]
       .map((raw) => METADATA_CAPABILITIES[raw])
       .filter((capability): capability is LibraryCapability => Boolean(capability)),
   );

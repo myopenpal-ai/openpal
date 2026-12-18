@@ -108,6 +108,31 @@ fn default_quant_quality() -> u8 {
     100
 }
 
+/// User-editable, display-only metadata that only custom models carry. Kept
+/// separate from the parsed/curated fields so nothing here can alter fit,
+/// memory, mmproj selection, or engine flags.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelMetadata {
+    /// User-declared display capabilities (`reasoning`, `toolUse`,
+    /// `multilingual`). Never authoritative for engine features.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_capabilities: Vec<String>,
+    /// Optional link to an MTP/draft model id. Inert until a later ticket
+    /// verifies and arms it; never sets [`ModelSpec::mtp`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtp_model_id: Option<String>,
+    /// Raw GGUF architecture string detected from the file header, kept for
+    /// the read-only metadata view after the draft is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    /// A user-chosen local multimodal projector file for a custom model.
+    /// Paths are only ever set from a validated native picker result; they
+    /// are never editable text and are never deleted with the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_local_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSpec {
@@ -303,6 +328,10 @@ pub struct ModelSpec {
     /// the model itself was released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// Custom-only, display-only metadata. Absent on catalog entries and on
+    /// older stored custom rows (serde default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_metadata: Option<CustomModelMetadata>,
 }
 
 impl ModelSpec {
@@ -413,6 +442,91 @@ pub struct ModelInfo {
     /// rather than storing it on `ModelSpec` itself). Toggle via
     /// `commands::set_model_favorite`.
     pub favorite: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Interest list and custom-model metadata editor
+// ---------------------------------------------------------------------------
+
+/// Canonical, validated reference to one file in a Hugging Face repo.
+/// Persisted by the interest list and re-validated before any URL is built.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfFileRef {
+    pub repo_id: String,
+    pub revision: String,
+    pub file_path: String,
+}
+
+/// One saved-for-later entry as the UI sees it. `downloaded_model_id` is
+/// derived by matching the resolved URL against the custom registry; it is
+/// never persisted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterestModelInfo {
+    pub repo_id: String,
+    pub revision: String,
+    pub file_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_model_id: Option<String>,
+}
+
+/// Read-only detected fields shown in the custom-model editor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelDetected {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub quant: String,
+    pub params_b: f32,
+    pub moe: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_params_b: Option<f32>,
+    pub context_max: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+}
+
+/// Editable fields accepted by the editor/save command. `deny_unknown_fields`
+/// makes it impossible to smuggle a derived field through this DTO.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomModelEdit {
+    pub name: String,
+    pub description: String,
+    pub publisher: String,
+    pub family: String,
+    pub license: String,
+    #[serde(default)]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub capability_tags: Vec<String>,
+    #[serde(default)]
+    pub task_tags: Vec<TaskType>,
+    #[serde(default)]
+    pub mtp_model_id: Option<String>,
+    #[serde(default)]
+    pub vision: bool,
+}
+
+/// Everything the editor needs to render, returned from a server-held draft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelPrefill {
+    pub draft_id: String,
+    /// True when the draft updates an existing custom model entry.
+    pub editing: bool,
+    /// True when saving should be followed by a download.
+    pub needs_download: bool,
+    pub detected: CustomModelDetected,
+    pub editable: CustomModelEdit,
+    #[serde(default)]
+    pub has_mmproj: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3092,6 +3206,7 @@ mod tests {
             capabilities: vec![],
             benchmarks: vec![],
             release_date: None,
+            custom_metadata: None,
         }
     }
 

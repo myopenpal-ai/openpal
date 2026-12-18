@@ -439,6 +439,7 @@ fn flatten(group: &CatalogGroup, variant: &CatalogVariant) -> ModelSpec {
         capabilities: group.capabilities.clone(),
         benchmarks: group.benchmarks.clone(),
         release_date: group.release_date.clone(),
+        custom_metadata: None,
     }
 }
 

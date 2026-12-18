@@ -145,6 +145,61 @@ export interface ModelSpec {
    * known. Absent for most user-added models and for catalog entries no one
    * has verified a date for — the UI leaves it out (`releaseDateLabel` returns ""). */
   releaseDate?: string | null;
+  /** Custom-only, display-only metadata (capabilities the user declared,
+   * MTP link, detected architecture, local projector path). Never valid on
+   * catalog entries. */
+  customMetadata?: {
+    userCapabilities?: string[];
+    mtpModelId?: string | null;
+    architecture?: string | null;
+    mmprojLocalPath?: string | null;
+  } | null;
+}
+
+/** Canonical file reference persisted by the interest list. */
+export interface HfFileRef {
+  repoId: string;
+  revision: string;
+  filePath: string;
+}
+
+export interface InterestModelInfo extends HfFileRef {
+  downloadedModelId?: string | null;
+}
+
+export interface CustomModelDetected {
+  source?: string | null;
+  sizeBytes: number;
+  sha256?: string | null;
+  quant: string;
+  paramsB: number;
+  moe: boolean;
+  activeParamsB?: number | null;
+  contextMax: number;
+  architecture?: string | null;
+}
+
+export interface CustomModelEdit {
+  name: string;
+  description: string;
+  publisher: string;
+  family: string;
+  license: string;
+  releaseDate?: string | null;
+  capabilityTags: string[];
+  taskTags: TaskType[];
+  mtpModelId?: string | null;
+  vision: boolean;
+}
+
+export interface CustomModelPrefill {
+  draftId: string;
+  editing: boolean;
+  needsDownload: boolean;
+  detected: CustomModelDetected;
+  editable: CustomModelEdit;
+  hasMmproj: boolean;
+  mmprojName?: string | null;
 }
 
 /** A model offered by the cloud backend, shown in Library's "Cloud models"

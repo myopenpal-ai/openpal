@@ -90,6 +90,7 @@ pub mod hardware;
 pub mod huggingface;
 pub mod import;
 pub mod injection;
+pub mod interest;
 pub mod parental;
 pub mod plugin;
 pub mod projects;

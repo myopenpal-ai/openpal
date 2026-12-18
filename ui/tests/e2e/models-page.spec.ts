@@ -174,6 +174,7 @@ async function openModelsPage(
   page: Page,
   language: "en" | "fr",
   models: unknown[] = MODELS,
+  overrides: Record<string, unknown> = {},
 ) {
   const base = freshInstallResponses();
   await mockTauriIpc(page, {
@@ -185,6 +186,7 @@ async function openModelsPage(
       language,
     },
     get_models: models,
+    ...overrides,
   });
   await page.goto("/");
   // The Models page lives behind the sidebar's overflow menu, and these
@@ -322,10 +324,37 @@ test("a partial download sits in Downloading with Resume, not under Your models"
 });
 
 test("a Customs row's Edit info action opens the metadata editor", async ({ page }) => {
-  const dialog = await openModelsPage(page, "en");
+  const dialog = await openModelsPage(page, "en", MODELS, {
+    open_custom_model_editor: {
+      draftId: "draft-1",
+      editing: true,
+      needsDownload: false,
+      detected: {
+        source: "https://huggingface.co/o/r/resolve/main/q4.gguf",
+        sizeBytes: 1024,
+        quant: "Q4_K_M",
+        paramsB: 8,
+        moe: false,
+        contextMax: 8192,
+      },
+      editable: {
+        name: "Qwen3.6 27B Instruct",
+        description: "Custom",
+        publisher: "Me",
+        family: "Qwen",
+        license: "MIT",
+        releaseDate: null,
+        capabilityTags: [],
+        taskTags: [],
+        mtpModelId: null,
+        vision: false,
+      },
+      hasMmproj: false,
+    },
+  });
   const row = dialog.locator(".model-row", { hasText: "Qwen3.6 27B Instruct" });
   await row.getByRole("button", { name: "Edit info" }).click();
-  const editor = page.getByRole("dialog", { name: "What do you use this model for?" });
+  const editor = page.getByRole("dialog", { name: "Edit model info" });
   await expect(editor).toBeVisible();
   await editor.getByRole("button", { name: "Cancel" }).click();
   await expect(editor).toHaveCount(0);

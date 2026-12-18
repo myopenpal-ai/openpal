@@ -12,6 +12,8 @@ const {
   setModelFavorite,
   startEngine,
   setCustomModelTaskTags,
+  openCustomModelEditor,
+  saveCustomModel,
   deleteModel,
   getModels,
   getSettings,
@@ -27,6 +29,8 @@ const {
   setModelFavorite: vi.fn().mockResolvedValue(undefined),
   startEngine: vi.fn().mockResolvedValue(undefined),
   setCustomModelTaskTags: vi.fn().mockResolvedValue(undefined),
+  openCustomModelEditor: vi.fn(),
+  saveCustomModel: vi.fn().mockResolvedValue("qwen-hf"),
   deleteModel: vi.fn().mockResolvedValue(undefined),
   getModels: vi.fn(),
   getSettings: vi.fn(),
@@ -40,6 +44,8 @@ vi.mock("../lib/api", () => ({
     setModelFavorite,
     startEngine,
     setCustomModelTaskTags,
+    openCustomModelEditor,
+    saveCustomModel,
     deleteModel,
     getModels,
     getSettings,
@@ -174,6 +180,34 @@ describe("Library", () => {
     getSettings.mockResolvedValue({ autoLoadOnStartup: true, defaultModelId: null });
     getEngineStatus.mockResolvedValue({ type: "stopped" });
     setCustomModelTaskTags.mockClear();
+    openCustomModelEditor.mockResolvedValue({
+      draftId: "draft-1",
+      editing: true,
+      needsDownload: false,
+      detected: {
+        source: "https://huggingface.co/o/r/resolve/main/q4.gguf",
+        sizeBytes: 1024,
+        sha256: "abc",
+        quant: "Q4_K_M",
+        paramsB: 8,
+        moe: false,
+        contextMax: 8192,
+      },
+      editable: {
+        name: "Qwen3 8B",
+        description: "Custom",
+        publisher: "Me",
+        family: "Qwen",
+        license: "MIT",
+        releaseDate: null,
+        capabilityTags: [],
+        taskTags: [],
+        mtpModelId: null,
+        vision: false,
+      },
+      hasMmproj: false,
+    });
+    saveCustomModel.mockClear();
     deleteModel.mockClear();
     setModelFavorite.mockClear();
     openModelsFolder.mockClear();
@@ -435,11 +469,14 @@ describe("Library", () => {
       const edit = within(row).getByRole("button", { name: "Edit info" });
       await user.click(edit);
       expect(
-        screen.getByRole("dialog", { name: "What do you use this model for?" }),
+        await screen.findByRole("dialog", { name: "Edit model info" }),
       ).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Save" }));
       await waitFor(() =>
-        expect(setCustomModelTaskTags).toHaveBeenCalledWith("qwen-hf", []),
+        expect(saveCustomModel).toHaveBeenCalledWith(
+          "draft-1",
+          expect.objectContaining({ name: "Qwen3 8B", vision: false }),
+        ),
       );
     });
   });

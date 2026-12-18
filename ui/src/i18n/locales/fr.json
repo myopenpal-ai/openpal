@@ -19,6 +19,7 @@
   "common": {
     "cancel": "Annuler",
     "save": "Enregistrer",
+    "saving": "Enregistrement…",
     "close": "Fermer",
     "favorite": "Ajouter {{name}} aux favoris",
     "unfavorite": "Retirer {{name}} des favoris"
@@ -982,6 +983,44 @@
       "removeConfirm": "Supprimer le mot de passe"
     }
   },
+  "interest": {
+    "title": "Modèles qui vous intéressent",
+    "add": "Enregistrer pour plus tard",
+    "remove": "Retirer de la liste",
+    "empty": "Les modèles enregistrés pendant la navigation apparaîtront ici.",
+    "saved": "✓ Enregistré",
+    "download": "Télécharger",
+    "downloaded": "Dans votre bibliothèque"
+  },
+  "customMeta": {
+    "title": "Décrivez ce modèle à OpenPal",
+    "subtitle": "Nous avons rempli ce que nous avons pu détecter. Ajustez ce qui semble incorrect.",
+    "editTitle": "Modifier les informations du modèle",
+    "saveAndContinue": "Enregistrer et continuer",
+    "save": "Enregistrer",
+    "readOnly": "Détecté dans le fichier",
+    "source": "Source",
+    "size": "Taille du fichier",
+    "sha256": "SHA-256",
+    "quant": "Quantification",
+    "params": "Paramètres",
+    "context": "Contexte",
+    "architecture": "Architecture",
+    "notProvided": "Non fourni",
+    "capabilities": "Ce qu'il sait faire",
+    "betterAt": "Ce en quoi il excelle",
+    "mtpLink": "Associer un modèle MTP ou draft",
+    "mtpNone": "Aucun",
+    "visionNeedsProjector": "Ajoutez le fichier de projection visuelle du modèle avant d'activer les images.",
+    "displayName": "Nom affiché",
+    "description": "Description",
+    "publisher": "Éditeur",
+    "family": "Famille",
+    "license": "Licence",
+    "releaseDate": "Date de publication",
+    "addProjector": "Ajouter le fichier de projection visuelle…",
+    "replaceProjector": "Remplacer la projection ({{name}})"
+  },
   "discover": {
     "title": "Parcourir Hugging Face",
     "subtitle": "Recherchez les modèles GGUF tendance sur Hugging Face, directement ici. Ouvrez-en un, choisissez un fichier, et il se télécharge comme n'importe quel autre modèle de votre bibliothèque.",
@@ -1018,6 +1057,10 @@
     "addedBadge": "✓ Ajouté",
     "adding": "Ajout…",
     "addToLibrary": "Ajouter à la bibliothèque",
+    "saveForLater": "Enregistrer pour plus tard",
+    "savedForLater": "✓ Enregistré",
+    "removeFromInterest": "Retirer de la liste",
+    "download": "Télécharger",
     "seeInLibrary": "Le voir dans votre bibliothèque de modèles →"
   },
   "library": {

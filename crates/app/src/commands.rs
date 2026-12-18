@@ -28,15 +28,16 @@ use openpal_core::remote::{PairedDeviceInfo, PairingEvent, RemoteAccessStatusInf
 use openpal_core::types::{
     AppLockPinCheckResult, AppLockState, AppLockStatusView, Artifact, Attachment, AttachmentKind,
     ChatBackend, ChatEvent, ChatMessage, Conversation, ConversationMeta, ConversationSearchResult,
-    DictationEvent, DiskSpeedInfo, DownloadEvent, EngineConfig, EngineStatus, HfListing,
-    HfModelDetails, HfQuantOption, HfQuantPicker, HfSearchPage, HfSearchQuery, ModelInfo,
+    CustomModelDetected, CustomModelEdit, CustomModelMetadata, CustomModelPrefill, DictationEvent,
+    DiskSpeedInfo, DownloadEvent, EngineConfig, EngineStatus, HfFileRef, HfListing, HfModelDetails,
+    HfQuantOption, HfQuantPicker, HfSearchPage, HfSearchQuery, InterestModelInfo, ModelInfo,
     ModelSource, ModelSpec, ModelStatus, ParentalConfigInput, ParentalSettingsView, ParentalStatus,
     PinCheckResult, Project, RiskSignal, SamplingParams, Settings, Skill, SystemReport, TaskType,
     VoiceInfo,
 };
 use openpal_core::{
-    custom, disk_speed, download, huggingface, projects, prompt_enhancer, selection, skills, store,
-    writing_tools, Error as CoreError,
+    custom, disk_speed, download, huggingface, interest, projects, prompt_enhancer, selection,
+    skills, store, writing_tools, Error as CoreError,
 };
 use rand::rngs::SysRng;
 use rand::{rand_core::UnwrapErr, Rng};
@@ -290,6 +291,19 @@ fn bundled_model_path(state: &AppState, name: &str) -> Option<std::path::PathBuf
 /// text-only models, and for a vision model whose projector isn't present yet
 /// (so it still starts, just text-only, rather than failing to load).
 fn mmproj_path(state: &AppState, spec: &ModelSpec) -> Option<std::path::PathBuf> {
+    if !spec.vision {
+        return None;
+    }
+    if let Some(local) = spec
+        .custom_metadata
+        .as_ref()
+        .and_then(|m| m.mmproj_local_path.as_deref())
+    {
+        let path = std::path::PathBuf::from(local);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
     let name = spec.mmproj_file_name.as_ref()?;
     let path = state.paths.models_dir.join(name);
     if path.exists() {
@@ -985,6 +999,416 @@ pub async fn set_custom_model_task_tags(
         .collect();
     save_custom_models(&state, &custom).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Interest list (saved for later) + custom-model metadata editor
+// ---------------------------------------------------------------------------
+
+/// List saved-for-later files. Display-only `downloadedModelId` lets the UI
+/// show an entry as already in the library without removing it.
+#[tauri::command]
+pub async fn list_interest_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<InterestModelInfo>, String> {
+    let list = state.interest.lock().await.clone();
+    let custom = state.custom.lock().await;
+    Ok(list
+        .all()
+        .iter()
+        .map(|entry| {
+            let url = interest::resolved_url(entry).ok();
+            let downloaded_model_id = url.as_ref().and_then(|url| {
+                custom
+                    .all()
+                    .iter()
+                    .find(|m| &m.url == url)
+                    .map(|m| m.id.clone())
+            });
+            InterestModelInfo {
+                repo_id: entry.repo_id.clone(),
+                revision: entry.revision.clone(),
+                file_path: entry.file_path.clone(),
+                downloaded_model_id,
+            }
+        })
+        .collect())
+}
+
+/// Save a file for later. Never creates a model entry or starts a download.
+#[tauri::command]
+pub async fn add_interest_model(
+    state: State<'_, AppState>,
+    entry: HfFileRef,
+) -> Result<(), String> {
+    let mut list = state.interest.lock().await;
+    if list.add(entry).map_err(friendly)? {
+        interest::save(&state.app_db.lock().unwrap(), &list).map_err(friendly)?;
+    }
+    Ok(())
+}
+
+/// Remove an entry from the interest list without touching any downloaded
+/// model or custom registry entry.
+#[tauri::command]
+pub async fn remove_interest_model(
+    state: State<'_, AppState>,
+    entry: HfFileRef,
+) -> Result<(), String> {
+    let mut list = state.interest.lock().await;
+    if list.remove(&entry) {
+        interest::save(&state.app_db.lock().unwrap(), &list).map_err(friendly)?;
+    }
+    Ok(())
+}
+
+fn prefill_for(draft_id: &str, draft: &custom::CustomModelDraft) -> CustomModelPrefill {
+    let spec = &draft.spec;
+    let meta = spec.custom_metadata.as_ref();
+    let mmproj = draft
+        .pending_mmproj
+        .as_deref()
+        .or_else(|| {
+            meta.and_then(|m| m.mmproj_local_path.as_deref())
+                .map(std::path::Path::new)
+        })
+        .filter(|p| p.is_file());
+    CustomModelPrefill {
+        draft_id: draft_id.to_string(),
+        editing: draft.editing,
+        needs_download: draft.needs_download,
+        detected: CustomModelDetected {
+            source: if spec.source == ModelSource::LocalFile {
+                spec.local_path.as_ref().map(|p| p.display().to_string())
+            } else {
+                Some(spec.url.clone())
+            },
+            size_bytes: spec.total_size_bytes(),
+            sha256: spec.sha256.clone(),
+            quant: spec.quant.clone(),
+            params_b: spec.params_b,
+            moe: spec.moe,
+            active_params_b: spec.active_params_b,
+            context_max: spec.context_max,
+            architecture: meta.and_then(|m| m.architecture.clone()),
+        },
+        editable: CustomModelEdit {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            publisher: spec.publisher.clone(),
+            family: spec.family.clone(),
+            license: spec.license.clone(),
+            release_date: spec.release_date.clone(),
+            capability_tags: meta
+                .map(|m| m.user_capabilities.clone())
+                .unwrap_or_default(),
+            task_tags: spec.user_task_tags.clone(),
+            mtp_model_id: meta.and_then(|m| m.mtp_model_id.clone()),
+            vision: spec.vision,
+        },
+        has_mmproj: mmproj.is_some(),
+        mmproj_name: mmproj.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+    }
+}
+
+fn new_draft_id() -> String {
+    format!("draft-{:016x}", rand::random::<u64>())
+}
+
+/// Build a server-held draft and prefill for a Hugging Face file. Freshly
+/// resolves size/checksum/URL/metadata on the server; the editor only ever
+/// sends back allowlisted editable values.
+#[tauri::command]
+pub async fn preview_hf_custom_model(
+    state: State<'_, AppState>,
+    entry: HfFileRef,
+) -> Result<CustomModelPrefill, String> {
+    huggingface::validate_file_ref(&entry.repo_id, &entry.revision, &entry.file_path)
+        .map_err(friendly)?;
+    let listing = huggingface::list_gguf_files(
+        &state.http,
+        &huggingface::HfRef {
+            repo_id: entry.repo_id.clone(),
+            revision: entry.revision.clone(),
+            file_path: None,
+        },
+    )
+    .await
+    .map_err(friendly)?;
+    let file = listing
+        .files
+        .iter()
+        .find(|f| {
+            f.path == entry.file_path || f.extra_shards.iter().any(|s| s.path == entry.file_path)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            "That file isn't part of this Hugging Face model anymore. Search again to see \
+             what it offers now."
+                .to_string()
+        })?;
+    let details = cached_hf_details(&state, &entry.repo_id).await.ok();
+    let meta = cached_gguf_meta(&state, &entry.repo_id, &entry.revision, &file.path).await;
+    let shape = meta.as_ref().map(|m| m.model_shape()).or_else(|| {
+        details
+            .as_ref()
+            .and_then(|d| d.gguf.as_ref())
+            .and_then(|g| g.total_params)
+            .map(|n| (n as f32 / 1e9, false, None))
+    });
+    let custom_models = state.custom.lock().await;
+    let url = huggingface::resolve_url(&entry.repo_id, &entry.revision, &file.path);
+    if let Some(existing) = custom_models.all().iter().find(|m| m.url == url) {
+        let draft = custom::CustomModelDraft {
+            spec: existing.clone(),
+            editing: true,
+            // Editing an existing entry never starts a download; the UI
+            // only downloads from the create path.
+            needs_download: false,
+            pending_mmproj: None,
+        };
+        drop(custom_models);
+        let id = new_draft_id();
+        let prefill = prefill_for(&id, &draft);
+        state.custom_drafts.lock().await.insert(id, draft);
+        return Ok(prefill);
+    }
+    let taken: Vec<String> = state
+        .catalog
+        .all()
+        .iter()
+        .chain(custom_models.all())
+        .map(|m| m.id.clone())
+        .collect();
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    let mut spec = custom::hf_spec(
+        &entry.repo_id,
+        &entry.revision,
+        &file,
+        shape,
+        &taken,
+        details.as_ref(),
+    );
+    if let Ok(readme) =
+        huggingface::fetch_readme(&state.http, &entry.repo_id, &entry.revision).await
+    {
+        if let Some(summary) = huggingface::readme_summary(&readme) {
+            spec.description = summary;
+        }
+    }
+    if let Some(details) = details.as_ref() {
+        let (caps, tasks) =
+            huggingface::suggest_tags(&details.tags, details.pipeline_tag.as_deref());
+        spec.user_task_tags = tasks;
+        spec.custom_metadata
+            .get_or_insert_with(CustomModelMetadata::default)
+            .user_capabilities = caps;
+    }
+    if let Some(meta) = meta.as_ref() {
+        let custom_meta = spec
+            .custom_metadata
+            .get_or_insert_with(CustomModelMetadata::default);
+        custom_meta.architecture = meta.architecture.clone();
+        if let Some(ctx) = meta.context_length.filter(|n| *n > 0) {
+            spec.context_max = ctx;
+        }
+    }
+    drop(custom_models);
+    let draft = custom::CustomModelDraft {
+        spec,
+        editing: false,
+        needs_download: true,
+        pending_mmproj: None,
+    };
+    let id = new_draft_id();
+    let prefill = prefill_for(&id, &draft);
+    state.custom_drafts.lock().await.insert(id, draft);
+    Ok(prefill)
+}
+
+/// Pick a local `.gguf` and open the same editor without persisting anything
+/// until Save. Returns None when the native picker was cancelled.
+#[tauri::command]
+pub async fn pick_local_custom_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<CustomModelPrefill>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a GGUF model file")
+        .add_filter("GGUF model", &["gguf"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(picked) = rx.await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(internal)?;
+    let size_bytes = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || custom::validate_gguf(&path)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(friendly)?;
+    let custom_models = state.custom.lock().await;
+    if let Some(existing) = custom_models
+        .all()
+        .iter()
+        .find(|m| m.local_path.as_deref() == Some(path.as_path()))
+    {
+        let draft = custom::CustomModelDraft {
+            spec: existing.clone(),
+            editing: true,
+            needs_download: false,
+            pending_mmproj: None,
+        };
+        drop(custom_models);
+        let id = new_draft_id();
+        let prefill = prefill_for(&id, &draft);
+        state.custom_drafts.lock().await.insert(id, draft);
+        return Ok(Some(prefill));
+    }
+    let taken: Vec<String> = state
+        .catalog
+        .all()
+        .iter()
+        .chain(custom_models.all())
+        .map(|m| m.id.clone())
+        .collect();
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    let spec = custom::local_spec(&path, size_bytes, &taken);
+    drop(custom_models);
+    let draft = custom::CustomModelDraft {
+        spec,
+        editing: false,
+        needs_download: false,
+        pending_mmproj: None,
+    };
+    let id = new_draft_id();
+    let prefill = prefill_for(&id, &draft);
+    state.custom_drafts.lock().await.insert(id, draft);
+    Ok(Some(prefill))
+}
+
+/// Open the metadata editor for an existing installed custom model.
+#[tauri::command]
+pub async fn open_custom_model_editor(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<CustomModelPrefill, String> {
+    let custom_models = state.custom.lock().await;
+    let spec = custom_models.get(&model_id).cloned().ok_or_else(|| {
+        "That model isn't one of your own, so its info can't be changed.".to_string()
+    })?;
+    drop(custom_models);
+    let draft = custom::CustomModelDraft {
+        spec,
+        editing: true,
+        needs_download: false,
+        pending_mmproj: None,
+    };
+    let id = new_draft_id();
+    let prefill = prefill_for(&id, &draft);
+    state.custom_drafts.lock().await.insert(id, draft);
+    Ok(prefill)
+}
+
+/// Attach (or replace) a local projector file on a draft. Does not persist
+/// until Save. Returns the refreshed prefill, or None if picker cancelled.
+#[tauri::command]
+pub async fn attach_custom_model_mmproj(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    draft_id: String,
+) -> Result<Option<CustomModelPrefill>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a vision projector")
+        .add_filter("GGUF projector", &["gguf"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(picked) = rx.await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(internal)?;
+    tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || custom::validate_projector(&path)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(friendly)?;
+    let mut drafts = state.custom_drafts.lock().await;
+    let draft = drafts
+        .get_mut(&draft_id)
+        .ok_or_else(|| "That metadata editor expired. Open it again.".to_string())?;
+    draft.pending_mmproj = Some(path);
+    Ok(Some(prefill_for(&draft_id, draft)))
+}
+
+/// Save the editor's allowlisted metadata into the custom registry. Derived
+/// file/GGUF values and read-only fields are never taken from the UI.
+#[tauri::command]
+pub async fn save_custom_model(
+    state: State<'_, AppState>,
+    draft_id: String,
+    edit: CustomModelEdit,
+) -> Result<String, String> {
+    let draft = state
+        .custom_drafts
+        .lock()
+        .await
+        .get(&draft_id)
+        .cloned()
+        .ok_or_else(|| "That metadata editor expired. Open it again.".to_string())?;
+    let mut spec = draft.spec.clone();
+    if let Some(projector) = &draft.pending_mmproj {
+        spec.custom_metadata
+            .get_or_insert_with(CustomModelMetadata::default)
+            .mmproj_local_path = Some(projector.display().to_string());
+    }
+    if let Some(target) = edit
+        .mtp_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let custom_models = state.custom.lock().await;
+        let exists = target == spec.id
+            || state.catalog.all().iter().any(|m| m.id == target)
+            || custom_models.all().iter().any(|m| m.id == target);
+        if !exists {
+            return Err("That draft model isn't available on this Mac anymore.".to_string());
+        }
+        drop(custom_models);
+    }
+    custom::apply_metadata_edit(&mut spec, &edit).map_err(friendly)?;
+    let id = spec.id.clone();
+    {
+        let mut custom_models = state.custom.lock().await;
+        if draft.editing {
+            custom_models.upsert(spec);
+        } else {
+            // Defensive duplicate check against double-clicks / stale drafts.
+            if custom_models
+                .all()
+                .iter()
+                .any(|m| m.url == spec.url && !spec.url.is_empty())
+            {
+                return Err("That model is already in your Customs list.".to_string());
+            }
+            custom_models.add(spec);
+        }
+        save_custom_models(&state, &custom_models).await?;
+    }
+    state.custom_drafts.lock().await.remove(&draft_id);
+    Ok(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -7815,6 +8239,7 @@ usage: llama-server [options]\n\
             capabilities: vec![],
             benchmarks: vec![],
             release_date: None,
+            custom_metadata: None,
         }
     }
 

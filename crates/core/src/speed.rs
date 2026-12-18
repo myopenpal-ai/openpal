@@ -217,6 +217,7 @@ mod tests {
             capabilities: vec![],
             benchmarks: vec![],
             release_date: None,
+            custom_metadata: None,
         }
     }
 

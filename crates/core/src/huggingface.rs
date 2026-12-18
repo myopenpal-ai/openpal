@@ -81,11 +81,17 @@ pub fn parse_input(input: &str) -> Result<HfRef> {
             revision: "main".to_string(),
             file_path: None,
         }),
-        Some(&"resolve") | Some(&"blob") if segments.len() >= 5 => Ok(HfRef {
-            repo_id,
-            revision: segments[3].to_string(),
-            file_path: Some(segments[4..].join("/")),
-        }),
+        Some(&"resolve") | Some(&"blob") if segments.len() >= 5 => {
+            let revision = segments[3].to_string();
+            validate_revision(&revision)?;
+            let file_path = segments[4..].join("/");
+            validate_file_path(&file_path)?;
+            Ok(HfRef {
+                repo_id,
+                revision,
+                file_path: Some(file_path),
+            })
+        }
         // Other repo sub-pages ("/tree/main", "/discussions", …): treat as
         // the repo itself.
         Some(_) => Ok(HfRef {
@@ -144,6 +150,38 @@ fn validate_revision(revision: &str) -> Result<()> {
     }
 }
 
+/// Validate every component of a structured file reference before any URL
+/// interpolation or paste into a network request.
+pub fn validate_file_ref(repo_id: &str, revision: &str, file_path: &str) -> Result<()> {
+    validate_repo_id(repo_id)?;
+    validate_revision(revision)?;
+    validate_file_path(file_path)
+}
+
+/// Reject a repo-relative file path that isn't safe to interpolate into a
+/// Hugging Face URL. Uses the same ASCII charset as repo ids (plus `/` for
+/// subdirectories), rejects empty segments and any `.`/`..` segment.
+pub fn validate_file_path(file_path: &str) -> Result<()> {
+    let safe = !file_path.is_empty()
+        && !file_path.starts_with('/')
+        && !file_path.ends_with('/')
+        && file_path.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        });
+    if safe {
+        Ok(())
+    } else {
+        Err(Error::Download(
+            "That file path doesn't look valid.".to_string(),
+        ))
+    }
+}
+
 /// Direct download URL for one file of a repo.
 pub fn resolve_url(repo_id: &str, revision: &str, file_path: &str) -> String {
     format!("https://huggingface.co/{repo_id}/resolve/{revision}/{file_path}")
@@ -175,6 +213,7 @@ pub async fn fetch_gguf_header_meta(
 ) -> Result<crate::gguf_meta::GgufMeta> {
     validate_repo_id(repo_id)?;
     validate_revision(revision)?;
+    validate_file_path(file_path)?;
     let url = resolve_url(repo_id, revision, file_path);
 
     for &cap in &GGUF_META_FETCH_SIZES {
@@ -944,6 +983,105 @@ fn strip_frontmatter(markdown: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// First readable prose paragraph of a README (frontmatter already stripped
+/// by [`fetch_readme`]), with headings, badges, HTML and code fences ignored.
+/// Used only as a best-effort description prefill; never shown unsanitized.
+pub fn readme_summary(readme: &str) -> Option<String> {
+    let mut paragraph = String::new();
+    let mut in_code = false;
+    for raw in readme.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        if line.is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with('#')
+            || line.starts_with('<')
+            || line.starts_with("![")
+            || line.starts_with("[!")
+            || line.starts_with("---")
+            || line.starts_with("|")
+        {
+            continue;
+        }
+        if paragraph.is_empty() {
+            paragraph.push_str(line);
+        } else {
+            paragraph.push(' ');
+            paragraph.push_str(line);
+        }
+    }
+    let summary = paragraph
+        .replace("**", "")
+        .replace("__", "")
+        .trim()
+        .trim_matches(|c: char| c == '-' || c == '*')
+        .trim()
+        .to_string();
+    if summary.is_empty() {
+        return None;
+    }
+    // Keep the prefill to a short, editable sentence-ish block.
+    const MAX_CHARS: usize = 280;
+    if summary.chars().count() <= MAX_CHARS {
+        Some(summary)
+    } else {
+        let cut: String = summary.chars().take(MAX_CHARS).collect();
+        Some(format!("{}…", cut.trim_end()))
+    }
+}
+
+/// Conservative capability/task suggestions from explicit Hub tags. Never
+/// infers vision or verified MTP.
+pub fn suggest_tags(
+    tags: &[String],
+    pipeline_tag: Option<&str>,
+) -> (Vec<String>, Vec<crate::types::TaskType>) {
+    let mut lowered: Vec<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    if let Some(p) = pipeline_tag {
+        lowered.push(p.to_ascii_lowercase());
+    }
+    let has = |needle: &str| {
+        lowered
+            .iter()
+            .any(|t| t == needle || t.ends_with(&format!(":{needle}")))
+    };
+    let mut capabilities = Vec::new();
+    if has("reasoning") || has("reasoning-model") {
+        capabilities.push("reasoning".to_string());
+    }
+    if has("tool-use") || has("tool-calling") || has("function-calling") {
+        capabilities.push("toolUse".to_string());
+    }
+    if has("multilingual") {
+        capabilities.push("multilingual".to_string());
+    }
+    let mut tasks = Vec::new();
+    use crate::types::TaskType;
+    if has("coding") || has("code") {
+        tasks.push(TaskType::Coding);
+    }
+    if has("writing") || has("creative-writing") {
+        tasks.push(TaskType::Writing);
+    }
+    if has("math") || has("science") {
+        tasks.push(TaskType::MathScience);
+    }
+    if has("agentic") || has("agents") || has("agent") {
+        tasks.push(TaskType::Agentic);
+    }
+    (capabilities, tasks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1495,5 +1633,48 @@ mod tests {
             !readme.trim_start().starts_with("---"),
             "frontmatter should be stripped"
         );
+    }
+}
+
+#[cfg(test)]
+mod hf_editor_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn file_path_validation_rejects_traversal_and_unsafe_chars() {
+        assert!(validate_file_path("sub/Model-Q4_K_M.gguf").is_ok());
+        for bad in [
+            "",
+            "/x.gguf",
+            "a//b.gguf",
+            "a/../b.gguf",
+            "a/./b.gguf",
+            "a b.gguf",
+        ] {
+            assert!(validate_file_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn readme_summary_skips_badges_headings_and_code() {
+        let text =
+            "# Model\n\n![badge](x)\n\nThis is a **great** model.\nSecond line.\n\nOther paragraph";
+        assert_eq!(
+            readme_summary(text).as_deref(),
+            Some("This is a great model. Second line.")
+        );
+        assert_eq!(readme_summary("```\ncode\n```\n# only heading"), None);
+    }
+
+    #[test]
+    fn tag_suggestions_are_conservative_and_never_infer_vision_or_mtp() {
+        let tags = vec![
+            "reasoning".to_string(),
+            "coding".to_string(),
+            "vision".to_string(),
+        ];
+        let (caps, tasks) = suggest_tags(&tags, Some("text-generation"));
+        assert_eq!(caps, vec!["reasoning"]);
+        assert_eq!(tasks, vec![crate::types::TaskType::Coding]);
     }
 }
