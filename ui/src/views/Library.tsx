@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DiskSlowDialog from "../components/DiskSlowDialog";
 import UseCaseEditorDialog from "../components/UseCaseEditorDialog";
+import UseCaseProfileStrip from "../components/UseCaseProfileStrip";
 import { useCloseOnOutside, useCloseOnScroll } from "../components/Dropdown";
 import FavoriteButton from "../components/FavoriteButton";
 import InfoPopover from "../components/InfoPopover";
@@ -35,8 +36,7 @@ import {
   type ModelSort,
 } from "../lib/modelList";
 import type { CloudModelInfo, FitLevel, HfFile, HfListing, ModelInfo } from "../lib/types";
-import { EMPTY_USE_CASE_PROFILE } from "../lib/types";
-import { useCaseLabelKeys, visionSupported } from "../lib/useCases";
+import { useCaseLabelKeys } from "../lib/useCases";
 import { activeChatBackend, cloudModelsAvailable, useStore } from "../state/store";
 
 /** Marks models that can read images you attach (vision/multimodal). */
@@ -227,9 +227,8 @@ export default function Library() {
     m.fit === "tooBig" && m.status.type === "notInstalled";
   // `spec.curated` (crates/core/data/catalog.json) is the single source of
   // truth for the handful of beginner-friendly picks the simple picker below
-  // shows — the backend uses the same flag to adopt an already-downloaded,
-  // now-decurated catalog model into "your own models" (see `get_models` in
-  // crates/app/src/commands.rs) rather than let it vanish.
+  // shows; every other catalog entry is browsable on the Catalog page
+  // (views/Catalog.tsx).
   // One curated stop per model group: a catalog group can list several
   // quantizations, but the beginner picker is "one model, one choice". The
   // recommended variant represents its group when there is one, else the
@@ -238,12 +237,14 @@ export default function Library() {
   // "All models" (`ModelList` below): the curated picks above (shown there
   // too — this list is meant to be literally comprehensive) plus every
   // model the user brought in themselves — via Discover's Hugging Face
-  // browser, or "Add your own model" at the bottom of this page — which are
-  // never catalog entries outside the curated four and would otherwise
-  // become unreachable: no way to download, use, resume, or delete them. A
-  // non-curated catalog entry stays out of both lists, same as before.
+  // browser, or "Add your own model" at the bottom of this page. A catalog
+  // entry is listed here once it has bytes on disk (installed or a resumable
+  // download), which is what "the models you have" means — the Catalog page
+  // (views/Catalog.tsx) is where the rest of the official set is browsed.
   const listModels = models.filter(
-    (m) => (m.spec.curated || m.spec.source !== "catalog") && !buriedAsTooBig(m),
+    (m) =>
+      (m.spec.curated || m.spec.source !== "catalog" || m.status.type !== "notInstalled") &&
+      !buriedAsTooBig(m),
   );
 
   return (
@@ -273,7 +274,7 @@ export default function Library() {
             </div>
           </header>
 
-          <ForYouStrip />
+          <UseCaseProfileStrip />
 
           <SimpleModelPicker models={curated} />
 
@@ -548,59 +549,6 @@ function AddYourOwnModel() {
           )}
         </div>
       </div>
-    </section>
-  );
-}
-
-/**
- * "For you" — what the user told onboarding they use OpenPal for, with the
- * one-click way to change it. Recommendation v2 reads the profile
- * server-side, so this strip is both the explanation of why the pick above
- * changed and the only place on the default path to edit it (Settings → AI
- * model carries the same control for discoverability).
- *
- * A skipped or empty profile is a valid state, not an error: it keeps the
- * pre-v2 ranking and reads as "Choose what you use OpenPal for", so the
- * strip never nags a beginner who is happy with the default.
- */
-function ForYouStrip() {
-  const { t } = useTranslation();
-  const settings = useStore((s) => s.settings);
-  const models = useStore((s) => s.models);
-  const saveSettings = useStore((s) => s.saveSettings);
-  const [editing, setEditing] = useState(false);
-  const profile = settings?.useCaseProfile ?? EMPTY_USE_CASE_PROFILE;
-  const labels = useCaseLabelKeys(profile).map((key) => t(key));
-
-  return (
-    <section className="library-for-you" aria-label={t("catalog.forYou.label")}>
-      <div className="library-for-you-body">
-        <span className="library-for-you-label">{t("catalog.forYou.label")}</span>
-        {labels.length === 0 ? (
-          <span className="library-for-you-none">{t("catalog.forYou.none")}</span>
-        ) : (
-          <ul className="library-for-you-chips">
-            {labels.map((label) => (
-              <li key={label} className="badge badge-neutral">
-                {label}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <button className="btn-quiet" type="button" onClick={() => setEditing(true)}>
-        {t("catalog.forYou.change")}
-      </button>
-      {editing && (
-        <UseCaseEditorDialog
-          title={t("onboarding.useCase.title")}
-          hint={t("onboarding.useCase.subtitle")}
-          value={profile}
-          showImages={visionSupported(models)}
-          onSave={(next) => saveSettings({ useCaseProfile: next })}
-          onClose={() => setEditing(false)}
-        />
-      )}
     </section>
   );
 }

@@ -256,7 +256,13 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /** The pages of the More dialog (views/MoreDialog.tsx) — what the sidebar's
  * More menu leads to, with Settings split into its categories. */
-export type MoreDialogPage = "library" | "discover" | "plugins" | "skills" | SettingsSection;
+export type MoreDialogPage =
+  | "catalog"
+  | "library"
+  | "discover"
+  | "plugins"
+  | "skills"
+  | SettingsSection;
 
 export function isSettingsSection(page: MoreDialogPage): page is SettingsSection {
   return (SETTINGS_SECTIONS as readonly string[]).includes(page);
@@ -341,6 +347,10 @@ interface Store {
   joinGroupError: string | null;
 
   models: ModelInfo[];
+  /** Why the last `refreshModels` failed, if it did — the Catalog page shows
+   * this as a real error with a retry rather than an ambiguous empty list.
+   * Cleared by the next successful load. */
+  modelsError: string | null;
   engine: EngineStatus;
   /** The context length the running/starting engine was actually launched
    * with (set by `useModel`) — null before any successful start this
@@ -2097,6 +2107,7 @@ export const useStore = create<Store>()((set, get) => ({
   joinGroupBusy: false,
   joinGroupError: null,
   models: [],
+  modelsError: null,
   engine: { type: "stopped" },
   runningContextLength: null,
   engineBusy: false,
@@ -2475,8 +2486,16 @@ export const useStore = create<Store>()((set, get) => ({
   },
 
   refreshModels: async () => {
-    const models = await api.getModels();
-    set({ models });
+    try {
+      const models = await api.getModels();
+      set({ models, modelsError: null });
+    } catch (e) {
+      // Recorded rather than swallowed: the Catalog page offers a retry on
+      // this instead of pretending the official catalog is empty. Still
+      // resolves (no rethrow) — boot's `modelsReady` chain treats a failed
+      // load as "no models yet", same as before.
+      set({ modelsError: e instanceof Error ? e.message : String(e) });
+    }
   },
 
   refreshReport: async () => {

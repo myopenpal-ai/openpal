@@ -488,6 +488,7 @@ test("at phone width the dialog fits the screen and every page stays reachable",
   // Settings' first and last categories bracket the rest of its entries,
   // which sit at the far end of the nav's sideways-scrolling row.
   for (const [entry, name] of [
+    ["Catalog", "Catalog"],
     ["Models", "Models"],
     ["Skills", "Skills"],
     ["General", "Settings"],
@@ -537,4 +538,146 @@ test("conversation search opens in its own dialog, without the More dialog's nav
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(chatGreeting(page)).toBeVisible();
   await expect(trigger).toBeFocused();
+});
+
+const CATALOG_MODELS = [
+  {
+    spec: {
+      id: "gemma-4-e4b",
+      name: "Gemma 4 E4B",
+      family: "Gemma",
+      publisher: "Google",
+      description: "A small model that fits on most Macs.",
+      strengths: [],
+      url: "https://example.com/a.gguf",
+      fileName: "a.gguf",
+      sizeBytes: 4_000_000_000,
+      quant: "Q4_0",
+      sha256: null,
+      paramsB: 4,
+      moe: false,
+      contextMax: 131072,
+      qualityScore: 68,
+      license: "Apache 2.0",
+      extraArgs: [],
+      hidden: false,
+      curated: true,
+      source: "catalog",
+      localPath: null,
+      vision: false,
+      taskScores: { writing: 75 },
+      releaseDate: "2025-08-05",
+      groupId: "gemma-4-e4b",
+      isDefaultVariant: true,
+    },
+    status: { type: "notInstalled" },
+    fit: "good",
+    why: "It fits comfortably.",
+    isRecommended: true,
+    favorite: false,
+  },
+  {
+    spec: {
+      id: "too-big",
+      name: "Too Big Model",
+      family: "Test",
+      publisher: "Test",
+      description: "A model that needs more memory than this Mac has.",
+      strengths: [],
+      url: "https://example.com/b.gguf",
+      fileName: "b.gguf",
+      sizeBytes: 40_000_000_000,
+      quant: "Q4_K_M",
+      sha256: null,
+      paramsB: 32,
+      moe: false,
+      contextMax: 131072,
+      qualityScore: 90,
+      license: "Apache 2.0",
+      extraArgs: [],
+      hidden: false,
+      curated: true,
+      source: "catalog",
+      localPath: null,
+      vision: false,
+      taskScores: {},
+      releaseDate: "2025-09-01",
+      groupId: "too-big",
+      isDefaultVariant: true,
+    },
+    status: { type: "notInstalled" },
+    fit: "tooBig",
+    why: "Needs more memory.",
+    isRecommended: false,
+    favorite: false,
+  },
+];
+
+const CATALOG_REPORT = {
+  hardware: {
+    chip: "Apple M4",
+    isAppleSilicon: true,
+    totalRamBytes: 16_000_000_000,
+    availableRamBytes: 10_000_000_000,
+    cpuCores: 10,
+    hasMetal: true,
+    freeDiskBytes: 200_000_000_000,
+    osVersion: "macOS 26.5",
+  },
+  recommendation: {
+    primaryModelId: "gemma-4-e4b",
+    headline: "Gemma 4 E4B fits your Mac and what you do.",
+    reasons: [],
+    ranked: [
+      { modelId: "gemma-4-e4b", fit: "good", why: "It fits comfortably." },
+      { modelId: "too-big", fit: "tooBig", why: "Needs more memory." },
+    ],
+  },
+};
+
+test("the Catalog greys a model with its reason and tucks technical detail away", async ({
+  page,
+}) => {
+  await openApp(page, {
+    get_models: CATALOG_MODELS,
+    get_system_report: CATALOG_REPORT,
+  });
+  const dialog = await openFromMoreMenu(page, "Catalog");
+  await expect(dialog.getByRole("heading", { level: 1, name: "Catalog" })).toBeVisible();
+
+  // Best fits is the default: the too-big model doesn't compete with the picks.
+  await expect(dialog.getByRole("article", { name: "Gemma 4 E4B" })).toBeVisible();
+  await expect(dialog.getByRole("article", { name: "Too Big Model" })).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "All models" }).click();
+  const big = dialog.getByRole("article", { name: "Too Big Model" });
+  await expect(big.getByText("Needs more memory than this Mac has.", { exact: true })).toBeVisible();
+  await expect(big.getByRole("button", { name: /Download/ })).toHaveCount(0);
+
+  // Technical detail is collapsed until asked for.
+  await expect(big.getByText("Apache 2.0")).toHaveCount(0);
+  await big.getByRole("button", { name: "Technical details" }).click();
+  await expect(big.getByText("Apache 2.0")).toBeVisible();
+  await expect(big.getByText("32B")).toBeVisible();
+});
+
+test("at phone width a Catalog card fits the screen", async ({ page }) => {
+  await openApp(page, {
+    get_models: CATALOG_MODELS,
+    get_system_report: CATALOG_REPORT,
+  });
+  const dialog = await openFromMoreMenu(page, "Catalog");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dialog.getByRole("button", { name: "All models" }).click();
+  await expect(dialog.getByRole("article", { name: "Gemma 4 E4B" })).toBeVisible();
+
+  const overflow = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".catalog-scroll")!;
+    return {
+      document: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      scroller: scroller.scrollWidth - scroller.clientWidth,
+    };
+  });
+  expect(overflow.document).toBeLessThanOrEqual(0);
+  expect(overflow.scroller).toBeLessThanOrEqual(0);
 });

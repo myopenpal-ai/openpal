@@ -520,6 +520,7 @@
     },
     "emptyProject": "Aucune discussion dans ce projet pour l'instant.",
     "more": "Plus",
+    "catalog": "Catalogue",
     "models": "Modèles",
     "browse": "Parcourir",
     "plugins": "Modules",
@@ -1482,6 +1483,66 @@
     }
   },
   "catalog": {
+    "title": "Catalogue",
+    "subtitle": "Les choix officiels d'OpenPal, expliqués simplement.",
+    "filter": {
+      "label": "Afficher les modèles",
+      "bestFits": "Idéals pour vous",
+      "all": "Tous les modèles"
+    },
+    "hero": {
+      "title": "Idéal pour vous",
+      "noPick": "Nous ne pouvons pas encore suggérer de modèle pour ce Mac. Parcourez les modèles ci-dessous ou ajoutez le vôtre depuis la page Modèles."
+    },
+    "count_one": "{{count}} modèle",
+    "count_other": "{{count}} modèles",
+    "empty": "Aucun modèle n'est disponible pour le moment.",
+    "emptyFiltered": "Aucun modèle ne correspond à ce filtre.",
+    "showAll": "Afficher tous les modèles",
+    "loading": "Chargement des modèles…",
+    "error": "Impossible de charger le catalogue de modèles.",
+    "retry": "Réessayer",
+    "offline": "Vous êtes hors ligne. Les téléchargements nécessitent une connexion.",
+    "download": "Télécharger",
+    "inLibrary": "Dans vos modèles",
+    "recommendedFlag": "Notre choix pour votre Mac",
+    "variantLine": "{{quant}} · {{size}}",
+    "tasks": {
+      "label": "Ce qu'il sait bien faire",
+      "score": "{{label}} : {{score}} sur 100"
+    },
+    "capability": {
+      "reasoning": "Raisonnement",
+      "toolUse": "Utilise des outils",
+      "multilingual": "Plusieurs langues"
+    },
+    "reason": {
+      "tooBig": "Demande plus de mémoire que ce Mac n'en a.",
+      "noDisk": "Pas assez d'espace disque libre.",
+      "diskSlow": "Ne fonctionne que lentement depuis le disque.",
+      "tight": "Tient en mémoire, mais fermez d'autres applications pendant la discussion.",
+      "enableOffload": "Exécuter les grands modèles depuis le disque (Réglages)"
+    },
+    "advanced": {
+      "show": "Détails techniques",
+      "params": "Paramètres",
+      "context": "Longueur du contexte",
+      "contextValue": "{{value}} jetons",
+      "license": "Licence",
+      "released": "Publié",
+      "unknown": "Inconnu",
+      "quantizations": "Quantifications",
+      "default": "Par défaut",
+      "recommended": "Recommandé",
+      "mtpOn": "MTP",
+      "mtpOff": "Sans MTP",
+      "mtpOnTitle": "Ce fichier contient des têtes de prédiction multi-jetons que le moteur peut utiliser pour répondre plus vite.",
+      "mtpOffTitle": "Ce fichier n'a pas de prise en charge vérifiée de la prédiction multi-jetons.",
+      "benchmarks": "Comparatifs"
+    },
+    "benchmarks": {
+      "source": "Source : {{source}}"
+    },
     "forYou": {
       "label": "Pour vous",
       "change": "Modifier votre usage d'OpenPal",

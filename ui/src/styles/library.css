@@ -1531,9 +1531,10 @@
   max-width: 320px;
 }
 
-/* "For you" strip above the picker: the remembered use-case profile and the
-   way to change it (views/Library.tsx's `ForYouStrip`). */
-.library-for-you {
+/* Shared "For you" strip (components/UseCaseProfileStrip.tsx): the
+   remembered use-case profile and the way to change it, above the Models
+   page's picker and inside the Catalog page's "Best for you" hero. */
+.use-case-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1546,14 +1547,14 @@
   border-radius: var(--radius-m);
 }
 
-.library-for-you-body {
+.use-case-strip-body {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.library-for-you-label {
+.use-case-strip-label {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -1561,12 +1562,12 @@
   color: var(--ink-soft);
 }
 
-.library-for-you-none {
+.use-case-strip-none {
   font-size: 13px;
   color: var(--ink-soft);
 }
 
-.library-for-you-chips {
+.use-case-strip-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;

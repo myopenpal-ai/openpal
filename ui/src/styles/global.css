@@ -846,6 +846,22 @@ input[type="range"] {
   flex-direction: column;
 }
 
+/* Pane wrapper so the Catalog and Models pages can stay mounted, hidden,
+   while the user visits another page (see `MAIN_PAGES` in MoreDialog.tsx).
+   `[hidden]` wins over the flex display; a page keeps its internal state
+   and scroll position across the round trip. */
+.more-dialog-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.more-dialog-pane[hidden] {
+  display: none;
+}
+
 /* Breakpoint convention: 600px — keep in sync with every other
    `max-width: 600px` query in the app (see :root). The nav moves to the
    top: close and search on one row, then the pages in a row of their own —
@@ -911,7 +927,7 @@ input[type="range"] {
     white-space: nowrap;
   }
 
-  .more-dialog-page :is(.library-col, .discover-col, .plugins-col, .skills-col, .settings-page-col) {
+  .more-dialog-page :is(.library-col, .catalog-col, .discover-col, .plugins-col, .skills-col, .settings-page-col) {
     padding-left: 18px;
     padding-right: 18px;
   }

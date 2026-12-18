@@ -351,13 +351,6 @@ fn model_status(paths: &[std::path::PathBuf]) -> ModelStatus {
     }
 }
 
-/// Deterministic custom-model id for a catalog model adopted by [`get_models`]
-/// below — lets a later call recognize "already adopted" without a separate
-/// persisted marker (catalog ids never start with "adopted-").
-fn adopted_id(catalog_id: &str) -> String {
-    format!("adopted-{catalog_id}")
-}
-
 #[tauri::command]
 pub async fn get_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
     let models_dir = state.paths.models_dir.clone();
@@ -377,36 +370,16 @@ pub async fn get_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, St
     let recommendation =
         selection::recommend(&state.catalog, &hardware, disk_offload, &use_case_profile);
 
-    let mut custom = state.custom.lock().await;
-    let mut newly_adopted = false;
+    let custom = state.custom.lock().await;
     let mut infos: Vec<ModelInfo> = Vec::new();
 
+    // Every visible catalog entry stays a catalog entry, downloaded or not:
+    // the Catalog page (ui/src/views/Catalog.tsx) lists the whole curated
+    // model set, so its cards must keep their own ids to show progress and
+    // in-library state. (An earlier build adopted downloaded non-curated
+    // entries into "your own models" and hid the catalog row, which would
+    // make a model downloaded from the Catalog page disappear from it.)
     for spec in state.catalog.visible() {
-        if !spec.curated {
-            if custom.get(&adopted_id(&spec.id)).is_some() {
-                continue; // superseded by its adopted entry, listed below
-            }
-            let status = model_status(&required_model_paths(&state, spec));
-            if matches!(
-                status,
-                ModelStatus::Installed { .. } | ModelStatus::PartiallyDownloaded { .. }
-            ) {
-                // Downloaded before this model was decurated (or through an
-                // older build's full catalog grid): adopt it into "your own
-                // models" so it stays reachable now that only curated
-                // catalog picks list here directly. Keeps the exact same
-                // url/fileName/sha256/extraShards, so the already-downloaded
-                // (or in-progress) file is found at the same path — nothing
-                // is re-downloaded or moved.
-                let mut adopted = spec.clone();
-                adopted.id = adopted_id(&spec.id);
-                adopted.source = ModelSource::HuggingFace;
-                custom.add(adopted);
-                newly_adopted = true;
-                continue;
-            }
-        }
-
         let (fit, why) = selection::fit_for(spec, &hardware, disk_offload);
         infos.push(ModelInfo {
             status: model_status(&required_model_paths(&state, spec)),
@@ -418,13 +391,9 @@ pub async fn get_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, St
         });
     }
 
-    if newly_adopted {
-        save_custom_models(&state, &custom).await?;
-    }
-
-    // The user's own additions (Discover, Advanced settings, and any catalog
-    // model adopted above) list after the catalog and are never "our pick"
-    // — we can't vouch for them the same way.
+    // The user's own additions (Discover, Advanced settings) list after the
+    // catalog and are never "our pick" — we can't vouch for them the same
+    // way.
     for spec in custom.all() {
         let (fit, why) = selection::fit_for(spec, &hardware, disk_offload);
         infos.push(ModelInfo {
@@ -950,9 +919,9 @@ pub async fn add_hf_model(
 /// A model qualifies when its `groupId` is unset — the same signal
 /// `add_hf_model` always sets going forward, so this is naturally
 /// idempotent (a second call is a no-op) without any schema-version
-/// tracking. Catalog models "adopted" into custom (see `adopted_id` in
-/// [`get_models`]) are excluded: they already carry the catalog's own
-/// verified license/date and must not be overwritten by a re-fetch.
+/// tracking. Catalog entries are never in the custom store, so they are
+/// untouched by construction (they already carry the catalog's own verified
+/// license/date).
 /// Per-model failures (parsing the stored URL, a network hiccup) just skip
 /// that one model rather than failing the whole batch — same posture as
 /// `add_hf_model`'s own best-effort detail fetch. Returns how many models
@@ -963,10 +932,7 @@ pub async fn backfill_custom_model_metadata(state: State<'_, AppState>) -> Resul
     let mut updated = 0u32;
 
     for spec in custom.all_mut() {
-        if spec.source != ModelSource::HuggingFace
-            || spec.group_id.is_some()
-            || spec.id.starts_with("adopted-")
-        {
+        if spec.source != ModelSource::HuggingFace || spec.group_id.is_some() {
             continue;
         }
         let Ok(hf_ref) = huggingface::parse_input(&spec.url) else {
