@@ -4,9 +4,10 @@ use openpal_core::account::AccountManager;
 use openpal_core::agent::{audit::AuditLog, ConsentBroker};
 use openpal_core::catalog::Catalog;
 use openpal_core::crypto::key::DataKey;
-use openpal_core::custom::CustomModels;
+use openpal_core::custom::{CustomModelDraft, CustomModels};
 use openpal_core::engine::{EngineBackend, EngineManager};
 use openpal_core::gguf_meta::GgufMeta;
+use openpal_core::interest::InterestList;
 use openpal_core::plugin::PluginManager;
 use openpal_core::remote::client::{Browser, RemoteBackend};
 use openpal_core::remote::RemoteAccessManager;
@@ -391,6 +392,7 @@ pub fn finish_unlock(
     plugins.set_experimental_features(settings.experimental_features);
 
     let custom = openpal_core::custom::load(&app_db.lock().unwrap());
+    let interest = openpal_core::interest::load(&app_db.lock().unwrap());
     let mut hardware = openpal_core::hardware::detect(&paths.models_dir);
     // Ask the engine itself which GPU (if any) its Vulkan backend sees —
     // Windows/Linux only; on macOS acceleration is Metal (`has_metal`)
@@ -550,6 +552,8 @@ pub fn finish_unlock(
         parental_state: tokio::sync::Mutex::new(parental_state),
         parental_state_path,
         custom: tokio::sync::Mutex::new(custom),
+        interest: tokio::sync::Mutex::new(interest),
+        custom_drafts: tokio::sync::Mutex::new(HashMap::new()),
         downloads: tokio::sync::Mutex::new(HashMap::new()),
         engine_unsafe_tag: tokio::sync::Mutex::new(None),
         generation: GenerationQueue::default(),
@@ -614,6 +618,11 @@ pub struct AppState {
     pub parental_state_path: PathBuf,
     /// Models the user added themselves (Hugging Face picks / local files).
     pub custom: tokio::sync::Mutex<CustomModels>,
+    /// Saved-for-later Hugging Face references, local to this device.
+    pub interest: tokio::sync::Mutex<InterestList>,
+    /// In-memory drafts behind the custom-model metadata editor. Nothing is
+    /// written to the registry or downloaded until the user saves a draft.
+    pub custom_drafts: tokio::sync::Mutex<HashMap<String, CustomModelDraft>>,
     /// `Arc`-wrapped so `remote: RemoteAccessManager`'s gateway (a spawned,
     /// long-lived task, unlike a per-command borrow of `AppState`) can hold
     /// its own cheap clone to proxy chat completions through — see

@@ -1651,3 +1651,106 @@
   color: var(--ink-soft);
   line-height: 1.5;
 }
+
+/* Custom-model metadata editor + HF interest list */
+.custom-meta-modal {
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(86vh, 760px);
+  overflow-y: auto;
+}
+.custom-meta-detected {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.custom-meta-detected h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.custom-meta-detected dl {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+.custom-meta-detected dl > div {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px;
+  font-size: 13px;
+}
+.custom-meta-detected dt { color: var(--text-muted); }
+.custom-meta-detected dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.custom-meta-hash {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
+.custom-meta-fields {
+  display: grid;
+  gap: 10px;
+}
+.custom-meta-fields > label,
+.custom-meta-two label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.custom-meta-fields input[type="text"],
+.custom-meta-fields textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+.custom-meta-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.custom-meta-checks {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+.custom-meta-checks legend {
+  font-size: 13px;
+  padding: 0 4px;
+}
+.custom-meta-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+.custom-meta-checks .settings-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+.settings-hf-file-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.discover-interest {
+  margin: 12px 0 16px;
+}
+@media (max-width: 600px) {
+  .custom-meta-two { grid-template-columns: 1fr; }
+  .custom-meta-detected dl > div { grid-template-columns: 90px 1fr; }
+}

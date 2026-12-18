@@ -13,6 +13,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 
 
 
+
 - Mandatory password encryption: Standard Notes-style per-conversation keys sealed under a password-derived root, a mandatory first-run password on every onboarding path (portable included), and an id-preserving, in-place migration for existing installs.
 - Open the app at launch from the OS keychain without a password: on installed desktop builds a password-protected install unlocks straight in (the OS keychain stands in for the typed password), portable builds still prompt, and a keychain failure always falls back to the password gate.
 - Block the app and engine on unsafe published versions: a manifest-declared minimum supported version and blocked-version list turn the voluntary update dialog into a blocking, non-dismissable gate until a safe version is installed; an unsafe active engine build blocks chat and model usage until the engine is updated.
@@ -34,6 +35,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - The model recommendation now asks what you use OpenPal for and ranks each starter model's quantizations against your answer, estimated speed, quality and comfort — so the suggested download is one that suits your Mac and your work, explained in plain language. Your own added models can be tagged with the tasks you use them for, which the opt-in smart-model router honours when suggesting a model for a task.
 - Browse the full official model catalog from the More menu: one card per model — with plain-language reasons when it can't run on this Mac — a Best fits filter, technical details behind a disclosure, and a Best-for-you pick that downloads the recommended quantization.
 - Models page now lists only installed and downloading models: Your models, Downloading, and Customs sections with capability chips, per-variant quant ladders, and an empty state pointing to the Catalog.
+- Added a persistent Hugging Face interest list and a prefilled custom-model metadata editor shared by downloads, local GGUF imports, and Customs editing.
 
 ## [0.2.0] - 2026-11-16
 

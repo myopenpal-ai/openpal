@@ -12,7 +12,16 @@ import {
 } from "../lib/format";
 import { estimateTokensPerSec } from "../lib/speedEstimate";
 import Markdown from "../components/Markdown";
-import type { HfModelDetails, HfModelSummary, HfQuantPicker, HfSortKey } from "../lib/types";
+import CustomModelMetadataDialog from "../components/CustomModelMetadataDialog";
+import type {
+  CustomModelPrefill,
+  HfFileRef,
+  HfModelDetails,
+  HfModelSummary,
+  HfQuantPicker,
+  HfSortKey,
+  InterestModelInfo,
+} from "../lib/types";
 import { useStore } from "../state/store";
 
 const SORT_OPTIONS: HfSortKey[] = ["trending", "downloads", "likes", "lastModified"];
@@ -50,6 +59,49 @@ export default function Discover() {
   const [error, setError] = useState<string | null>(null);
   const [openRepoId, setOpenRepoId] = useState<string | null>(null);
   const [onlyFitting, setOnlyFitting] = useState(false);
+  const [interest, setInterest] = useState<InterestModelInfo[]>([]);
+  const [prefill, setPrefill] = useState<CustomModelPrefill | null>(null);
+  const refreshModels = useStore((s) => s.refreshModels);
+  const startDownload = useStore((s) => s.startDownload);
+  const setNotice = useStore((s) => s.setNotice);
+
+  const refreshInterest = async () => {
+    try {
+      setInterest(await api.listInterestModels());
+    } catch (err: unknown) {
+      setNotice(String(err));
+    }
+  };
+
+  useEffect(() => {
+    void api.listInterestModels().then(setInterest).catch((err: unknown) => setNotice(String(err)));
+  }, [setNotice]);
+
+  const addInterest = async (entry: HfFileRef) => {
+    try {
+      await api.addInterestModel(entry);
+      await refreshInterest();
+    } catch (err: unknown) {
+      setNotice(String(err));
+    }
+  };
+
+  const removeInterest = async (entry: HfFileRef) => {
+    try {
+      await api.removeInterestModel(entry);
+      await refreshInterest();
+    } catch (err: unknown) {
+      setNotice(String(err));
+    }
+  };
+
+  const downloadFromInterest = async (entry: HfFileRef) => {
+    try {
+      setPrefill(await api.previewHfCustomModel(entry));
+    } catch (err: unknown) {
+      setNotice(String(err));
+    }
+  };
 
   // The fit hint is a rough estimate (typical quant, not the file the user
   // will actually pick — see HfModelSummary.fit), so "only fitting" also
@@ -144,13 +196,26 @@ export default function Discover() {
       <div className="discover-scroll">
         <div className="discover-col">
           {openRepoId ? (
-            <ModelPage repoId={openRepoId} onBack={() => setOpenRepoId(null)} />
+            <ModelPage
+              repoId={openRepoId}
+              onBack={() => setOpenRepoId(null)}
+              interest={interest}
+              onAddInterest={(entry) => void addInterest(entry)}
+              onRemoveInterest={(entry) => void removeInterest(entry)}
+              onDownload={(entry) => void downloadFromInterest(entry)}
+            />
           ) : (
             <>
               <header className="discover-head">
                 <h1>{t("discover.title")}</h1>
                 <p>{t("discover.subtitle")}</p>
               </header>
+
+              <InterestList
+                entries={interest}
+                onDownload={(entry) => void downloadFromInterest(entry)}
+                onRemove={(entry) => void removeInterest(entry)}
+              />
 
               <div className="discover-controls">
                 <input
@@ -209,7 +274,66 @@ export default function Discover() {
           )}
         </div>
       </div>
+      {prefill && (
+        <CustomModelMetadataDialog
+          prefill={prefill}
+          onSaved={(id, needsDownload) => {
+            setPrefill(null);
+            if (needsDownload) startDownload(id);
+            void refreshModels();
+            void refreshInterest();
+          }}
+          onClose={() => setPrefill(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function InterestList({
+  entries,
+  onDownload,
+  onRemove,
+}: {
+  entries: InterestModelInfo[];
+  onDownload: (entry: HfFileRef) => void;
+  onRemove: (entry: HfFileRef) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section className="discover-interest" aria-labelledby="interest-heading">
+      <h2 id="interest-heading">{t("interest.title")}</h2>
+      {entries.length === 0 && <p className="settings-hint">{t("interest.empty")}</p>}
+      <ul className="settings-hf-files">
+        {entries.map((entry) => (
+          <li key={`${entry.repoId}|${entry.revision}|${entry.filePath}`}>
+            <div className="settings-hf-file-info">
+              <span className="settings-hf-file-name">{entry.filePath}</span>
+              <span className="settings-hf-file-meta">{entry.repoId} · {entry.revision}</span>
+              {entry.downloadedModelId && (
+                <span className="badge badge-neutral">{t("interest.downloaded")}</span>
+              )}
+            </div>
+            <div className="settings-hf-file-actions">
+              {!entry.downloadedModelId && (
+                <button
+                  className="btn-quiet"
+                  onClick={() => onDownload({ repoId: entry.repoId, revision: entry.revision, filePath: entry.filePath })}
+                >
+                  {t("interest.download")}
+                </button>
+              )}
+              <button
+                className="btn-quiet btn-danger-quiet"
+                onClick={() => onRemove({ repoId: entry.repoId, revision: entry.revision, filePath: entry.filePath })}
+              >
+                {t("interest.remove")}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -249,10 +373,22 @@ function DiscoverCard({ model, onOpen }: { model: HfModelSummary; onOpen: () => 
   );
 }
 
-function ModelPage({ repoId, onBack }: { repoId: string; onBack: () => void }) {
+function ModelPage({
+  repoId,
+  onBack,
+  interest,
+  onAddInterest,
+  onRemoveInterest,
+  onDownload,
+}: {
+  repoId: string;
+  onBack: () => void;
+  interest: InterestModelInfo[];
+  onAddInterest: (entry: HfFileRef) => void;
+  onRemoveInterest: (entry: HfFileRef) => void;
+  onDownload: (entry: HfFileRef) => void;
+}) {
   const { t } = useTranslation();
-  const refreshModels = useStore((s) => s.refreshModels);
-  const setMoreDialogPage = useStore((s) => s.setMoreDialogPage);
   const hardware = useStore((s) => s.report)?.hardware;
 
   const [details, setDetails] = useState<HfModelDetails | null>(null);
@@ -268,8 +404,6 @@ function ModelPage({ repoId, onBack }: { repoId: string; onBack: () => void }) {
   const [loadingReadme, setLoadingReadme] = useState(false);
 
   const [busyPath, setBusyPath] = useState<string | null>(null);
-  const [addedPaths, setAddedPaths] = useState<ReadonlySet<string>>(new Set());
-  const [addError, setAddError] = useState<string | null>(null);
 
   const alive = useRef(true);
   useEffect(() => {
@@ -295,8 +429,6 @@ function ModelPage({ repoId, onBack }: { repoId: string; onBack: () => void }) {
     setLoadingPicker(true);
     setPickerError(null);
     setPicker(null);
-    setAddedPaths(new Set());
-    setAddError(null);
     void api
       .getHfQuantPicker(repoId, REVISION)
       .then((p) => { if (alive.current) setPicker(p); })
@@ -318,21 +450,6 @@ function ModelPage({ repoId, onBack }: { repoId: string; onBack: () => void }) {
       .then((text) => { if (alive.current) setReadme(text); })
       .catch((err: unknown) => { if (alive.current) setReadmeError(String(err)); })
       .finally(() => { if (alive.current) setLoadingReadme(false); });
-  };
-
-  const addFile = async (path: string) => {
-    if (!picker || busyPath) return;
-    setBusyPath(path);
-    setAddError(null);
-    try {
-      await api.addHfModel(picker.repoId, picker.revision, path);
-      setAddedPaths((prev) => new Set(prev).add(path));
-      await refreshModels();
-    } catch (err: unknown) {
-      setAddError(String(err));
-    } finally {
-      setBusyPath(null);
-    }
   };
 
   const { owner: fallbackOwner, name } = splitRepoId(repoId);
@@ -446,33 +563,43 @@ function ModelPage({ repoId, onBack }: { repoId: string; onBack: () => void }) {
                       </span>
                     )}
                   </div>
-                  {addedPaths.has(opt.file.path) ? (
-                    <span className="settings-hf-added" role="status">{t("discover.addedBadge")}</span>
-                  ) : (
-                    <button
-                      className="btn-quiet"
-                      disabled={busyPath !== null || opt.fit === "tooBig" || gated}
-                      onClick={() => void addFile(opt.file.path)}
-                    >
-                      {busyPath === opt.file.path ? t("discover.adding") : t("discover.addToLibrary")}
-                    </button>
-                  )}
+                  <div className="settings-hf-file-actions">
+                    {(() => {
+                      const ref = { repoId: picker.repoId, revision: picker.revision, filePath: opt.file.path };
+                      const saved = interest.some(
+                        (e) => e.repoId === ref.repoId && e.revision === ref.revision && e.filePath === ref.filePath,
+                      );
+                      return (
+                        <>
+                          <button
+                            className="btn-quiet"
+                            disabled={busyPath !== null}
+                            onClick={() => {
+                              setBusyPath(opt.file.path);
+                              if (saved) onRemoveInterest(ref);
+                              else onAddInterest(ref);
+                              window.setTimeout(() => setBusyPath(null), 0);
+                            }}
+                          >
+                            {saved ? t("interest.remove") : t("interest.add")}
+                          </button>
+                          <button
+                            className="btn-quiet"
+                            disabled={opt.fit === "tooBig" || gated}
+                            onClick={() => onDownload(ref)}
+                          >
+                            {t("interest.download")}
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
                 </li>
               );
             })}
           </ul>
         ) : null}
 
-        {addError && <p className="model-error" role="alert">{addError}</p>}
-        {addedPaths.size > 0 && (
-          // role="status" on the wrapper (not the button itself, which would
-          // lose its own semantics) so the button's appearance is announced.
-          <div role="status">
-            <button className="btn-quiet settings-see-library" onClick={() => setMoreDialogPage("library")}>
-              {t("discover.seeInLibrary")}
-            </button>
-          </div>
-        )}
       </section>
     </div>
   );

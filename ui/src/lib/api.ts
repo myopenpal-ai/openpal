@@ -23,6 +23,8 @@ import type {
   Conversation,
   ConversationMeta,
   ConversationSearchResult,
+  CustomModelEdit,
+  CustomModelPrefill,
   DeviceSummary,
   DictationEvent,
   DiscoveredHost,
@@ -34,6 +36,7 @@ import type {
   ExportCategories,
   ExportCounts,
   ExportSummary,
+  HfFileRef,
   HfListing,
   HfModelDetails,
   HfQuantPicker,
@@ -42,6 +45,7 @@ import type {
   ImportSummary,
   ImproveTone,
   InjectionReviewDecision,
+  InterestModelInfo,
   ModelInfo,
   NotificationClick,
   NotificationPermission,
@@ -205,6 +209,20 @@ export const api = {
    * boot rather than needing a real migration. Resolves to how many models
    * were updated. */
   backfillCustomModelMetadata: () => invoke<number>("backfill_custom_model_metadata"),
+  // Saved-for-later Hugging Face references (local interest list)
+  listInterestModels: () => invoke<InterestModelInfo[]>("list_interest_models"),
+  addInterestModel: (entry: HfFileRef) => invoke<void>("add_interest_model", { entry }),
+  removeInterestModel: (entry: HfFileRef) => invoke<void>("remove_interest_model", { entry }),
+  // Custom-model metadata editor: server-held draft -> allowlisted save.
+  previewHfCustomModel: (entry: HfFileRef) =>
+    invoke<CustomModelPrefill>("preview_hf_custom_model", { entry }),
+  pickLocalCustomModel: () => invoke<CustomModelPrefill | null>("pick_local_custom_model"),
+  openCustomModelEditor: (modelId: string) =>
+    invoke<CustomModelPrefill>("open_custom_model_editor", { modelId }),
+  attachCustomModelMmproj: (draftId: string) =>
+    invoke<CustomModelPrefill | null>("attach_custom_model_mmproj", { draftId }),
+  saveCustomModel: (draftId: string, edit: CustomModelEdit) =>
+    invoke<string>("save_custom_model", { draftId, edit }),
   // Custom models (Advanced settings)
   listHfModels: (query: string) => invoke<HfListing>("list_hf_models", { query }),
   addHfModel: (repoId: string, revision: string, filePath: string) =>

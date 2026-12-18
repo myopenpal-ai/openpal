@@ -19,6 +19,7 @@
   "common": {
     "cancel": "Cancel",
     "save": "Save",
+    "saving": "Saving…",
     "close": "Close",
     "favorite": "Add {{name}} to favorites",
     "unfavorite": "Remove {{name}} from favorites"
@@ -982,6 +983,44 @@
       "removeConfirm": "Remove password"
     }
   },
+  "interest": {
+    "title": "Interested models",
+    "add": "Save for later",
+    "remove": "Remove from list",
+    "empty": "Models you save while browsing will appear here.",
+    "saved": "✓ Saved",
+    "download": "Download",
+    "downloaded": "In your library"
+  },
+  "customMeta": {
+    "title": "Tell OpenPal about this model",
+    "subtitle": "We filled in what we could detect. Adjust anything that looks wrong.",
+    "editTitle": "Edit model info",
+    "saveAndContinue": "Save & continue",
+    "save": "Save",
+    "readOnly": "Detected from the file",
+    "source": "Source",
+    "size": "File size",
+    "sha256": "SHA-256",
+    "quant": "Quantization",
+    "params": "Parameters",
+    "context": "Context",
+    "architecture": "Architecture",
+    "notProvided": "Not provided",
+    "capabilities": "What it can do",
+    "betterAt": "What it is good at",
+    "mtpLink": "Link an MTP or draft model",
+    "mtpNone": "None",
+    "visionNeedsProjector": "Add the model's vision projector file before enabling images.",
+    "displayName": "Display name",
+    "description": "Description",
+    "publisher": "Publisher",
+    "family": "Family",
+    "license": "License",
+    "releaseDate": "Release date",
+    "addProjector": "Add vision projector file…",
+    "replaceProjector": "Replace projector ({{name}})"
+  },
   "discover": {
     "title": "Browse Hugging Face",
     "subtitle": "Search trending GGUF models on Hugging Face, right here. Open one, pick a file, and it downloads like any other model in your library.",
@@ -1018,6 +1057,10 @@
     "addedBadge": "✓ Added",
     "adding": "Adding…",
     "addToLibrary": "Add to library",
+    "saveForLater": "Save for later",
+    "savedForLater": "✓ Saved",
+    "removeFromInterest": "Remove from list",
+    "download": "Download",
     "seeInLibrary": "See it in your model library →"
   },
   "library": {

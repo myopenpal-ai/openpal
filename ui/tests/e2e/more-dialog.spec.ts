@@ -376,13 +376,41 @@ test("the Android pairing pill opens the dialog on Settings' Devices", async ({ 
 });
 
 const HF_FILE = { path: "tiny-q4.gguf", sizeBytes: 1_000_000, quant: "Q4_K_M", sha256: null };
+const PREVIEW = {
+  draftId: "draft-1",
+  editing: false,
+  needsDownload: false,
+  detected: {
+    source: "https://huggingface.co/org/tiny-GGUF/resolve/main/tiny-q4.gguf",
+    sizeBytes: 1_000_000,
+    quant: "Q4_K_M",
+    paramsB: 1,
+    moe: false,
+    contextMax: 8192,
+    architecture: "llama",
+  },
+  editable: {
+    name: "Tiny Q4",
+    description: "A tiny model",
+    publisher: "org",
+    family: "Tiny",
+    license: "MIT",
+    releaseDate: null,
+    capabilityTags: [],
+    taskTags: [],
+    mtpModelId: null,
+    vision: false,
+  },
+  hasMmproj: false,
+};
 
 test("Settings' 'Add your own models' switch puts the add form at the bottom of Models", async ({
   page,
 }) => {
   await openApp(page, {
     list_hf_models: { repoId: "org/tiny-GGUF", revision: "main", files: [HF_FILE], preselectPath: null },
-    add_hf_model: "org/tiny-GGUF/tiny-q4.gguf",
+    preview_hf_custom_model: PREVIEW,
+    save_custom_model: "custom-tiny",
   });
   await openFromMoreMenu(page, "Models");
   // The dialog's accessible name follows the page, so don't scope to it here.
@@ -406,11 +434,13 @@ test("Settings' 'Add your own models' switch puts the add form at the bottom of 
   await expect(dialog.locator(".library-col > :last-child")).toContainText("Add your own model");
   await dialog.getByPlaceholder("huggingface.co/TheOrg/TheModel-GGUF").fill("org/tiny-GGUF");
   await dialog.getByRole("button", { name: "Find files" }).click();
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(dialog.getByText("✓ Added")).toBeVisible();
+  await dialog.getByRole("button", { name: "Download", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Tell OpenPal about this model" })).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Tell OpenPal about this model" })).toHaveCount(0);
 });
 
-test("Browse's 'see it in your library' link switches the dialog to Models", async ({ page }) => {
+test("Browse's Save for later and Download open the metadata editor", async ({ page }) => {
   const gguf = { totalParams: 1_000_000_000, architecture: "llama", contextLength: 4096 };
   const summary = {
     repoId: "org/tiny-GGUF",
@@ -451,15 +481,15 @@ test("Browse's 'see it in your library' link switches the dialog to Models", asy
       preselectPath: null,
     },
     get_hf_model_readme: "",
-    add_hf_model: "org/tiny-GGUF/tiny-q4.gguf",
+    preview_hf_custom_model: PREVIEW,
+    add_interest_model: null,
   });
   const dialog = await openFromMoreMenu(page, "Browse");
 
   await dialog.getByRole("button", { name: /tiny-GGUF/ }).first().click();
-  await dialog.getByRole("button", { name: "Add to library" }).click();
-  await dialog.getByRole("button", { name: /See it in your model library/ }).click();
+  await dialog.getByRole("button", { name: "Download" }).click();
 
-  await expect(page.getByRole("dialog", { name: "Models" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Tell OpenPal about this model" })).toBeVisible();
 });
 
 test("Escape in a dialog stacked on a page closes only that dialog", async ({ page }) => {

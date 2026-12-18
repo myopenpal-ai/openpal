@@ -44,7 +44,7 @@ use std::path::Path;
 
 /// Bumped whenever a new step is appended to [`migrate`]. There is
 /// deliberately no generic migration framework — see this module's header.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Failure while opening or migrating `app_db`.
 #[derive(Debug, thiserror::Error)]
@@ -362,6 +362,12 @@ const SCHEMA_V13: &str = "
     CREATE TABLE backup_config (key TEXT PRIMARY KEY, json TEXT NOT NULL);
     PRAGMA user_version = 13;";
 
+/// Saved-for-later Hugging Face references. Local-only exploration state,
+/// deliberately not part of sync/export. Singleton-row JSON like custom_models.
+const SCHEMA_V14: &str = "
+    CREATE TABLE interest_models (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    PRAGMA user_version = 14;";
+
 /// Bring `conn`'s schema up to [`SCHEMA_VERSION`]. Ladder shape (`if
 /// version == N { ...; version = N+1 }`) — a fresh install has no existing
 /// data to carry forward (the one-time migration of pre-existing plaintext
@@ -420,6 +426,10 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), OpenError> {
     if version == 12 {
         conn.execute_batch(SCHEMA_V13)?;
         version = 13;
+    }
+    if version == 13 {
+        conn.execute_batch(SCHEMA_V14)?;
+        version = 14;
     }
     if version != SCHEMA_VERSION {
         return Err(OpenError::SchemaVersionMismatch {

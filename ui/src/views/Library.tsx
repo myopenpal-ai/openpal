@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DiskSlowDialog from "../components/DiskSlowDialog";
-import UseCaseEditorDialog from "../components/UseCaseEditorDialog";
+import CustomModelMetadataDialog from "../components/CustomModelMetadataDialog";
 import UseCaseProfileStrip from "../components/UseCaseProfileStrip";
 import { useCloseOnOutside, useCloseOnScroll } from "../components/Dropdown";
 import FavoriteButton from "../components/FavoriteButton";
@@ -41,7 +41,7 @@ import {
   type ModelFilter,
   type ModelSort,
 } from "../lib/modelList";
-import type { CloudModelInfo, FitLevel, HfFile, HfListing, ModelInfo } from "../lib/types";
+import type { CloudModelInfo, CustomModelPrefill, FitLevel, HfFile, HfListing, ModelInfo } from "../lib/types";
 import { useCaseLabelKeys } from "../lib/useCases";
 import { activeChatBackend, cloudModelsAvailable, useStore } from "../state/store";
 
@@ -621,7 +621,8 @@ function AddYourOwnModel() {
   /** Paths from the current listing that were added. */
   const [addedPaths, setAddedPaths] = useState<ReadonlySet<string>>(new Set());
   const [pickerBusy, setPickerBusy] = useState(false);
-  const [localAdded, setLocalAdded] = useState(false);
+  const [prefill, setPrefill] = useState<CustomModelPrefill | null>(null);
+  const startDownload = useStore((s) => s.startDownload);
 
   const search = async () => {
     if (!query.trim() || searching) return;
@@ -643,9 +644,30 @@ function AddYourOwnModel() {
     setBusyPath(file.path);
     setError(null);
     try {
-      await api.addHfModel(listing.repoId, listing.revision, file.path);
+      const next = await api.previewHfCustomModel({
+        repoId: listing.repoId,
+        revision: listing.revision,
+        filePath: file.path,
+      });
+      setPrefill(next);
+    } catch (err: unknown) {
+      setError(String(err));
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const saveForLater = async (file: HfFile) => {
+    if (!listing || busyPath) return;
+    setBusyPath(file.path);
+    setError(null);
+    try {
+      await api.addInterestModel({
+        repoId: listing.repoId,
+        revision: listing.revision,
+        filePath: file.path,
+      });
       setAddedPaths((prev) => new Set(prev).add(file.path));
-      await refreshModels();
     } catch (err: unknown) {
       setError(String(err));
     } finally {
@@ -658,11 +680,8 @@ function AddYourOwnModel() {
     setPickerBusy(true);
     setError(null);
     try {
-      const id = await api.addLocalModel();
-      if (id) {
-        setLocalAdded(true);
-        await refreshModels();
-      }
+      const next = await api.pickLocalCustomModel();
+      if (next) setPrefill(next);
     } catch (err: unknown) {
       setError(String(err));
     } finally {
@@ -720,17 +739,26 @@ function AddYourOwnModel() {
                     )}
                   </span>
                 </div>
-                {addedPaths.has(f.path) ? (
-                  <span className="settings-hf-added">{t("library.addModel.added")}</span>
-                ) : (
+                <div className="settings-hf-file-actions">
+                  {addedPaths.has(f.path) ? (
+                    <span className="settings-hf-added">{t("interest.saved")}</span>
+                  ) : (
+                    <button
+                      className="btn-quiet"
+                      disabled={busyPath !== null}
+                      onClick={() => void saveForLater(f)}
+                    >
+                      {t("interest.add")}
+                    </button>
+                  )}
                   <button
                     className="btn-quiet"
                     disabled={busyPath !== null}
                     onClick={() => void addFromHf(f)}
                   >
-                    {busyPath === f.path ? t("library.addModel.adding") : t("library.addModel.add")}
+                    {busyPath === f.path ? t("library.addModel.adding") : t("interest.download")}
                   </button>
-                )}
+                </div>
               </li>
             ))}
           </ul>
@@ -746,11 +774,19 @@ function AddYourOwnModel() {
               ? t("library.addModel.waitingForPick")
               : t("library.addModel.chooseFile")}
           </button>
-          {localAdded && (
-            <span className="settings-hf-added">{t("library.addModel.added")}</span>
-          )}
         </div>
       </div>
+      {prefill && (
+        <CustomModelMetadataDialog
+          prefill={prefill}
+          onSaved={(id, needsDownload) => {
+            setPrefill(null);
+            if (needsDownload) startDownload(id);
+            void refreshModels();
+          }}
+          onClose={() => setPrefill(null)}
+        />
+      )}
     </section>
   );
 }
@@ -973,8 +1009,16 @@ function rowTags(
 function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: boolean }) {
   const { t } = useTranslation();
   const refreshModels = useStore((s) => s.refreshModels);
+  const startDownload = useStore((s) => s.startDownload);
   const setNotice = useStore((s) => s.setNotice);
-  const [editingTags, setEditingTags] = useState(false);
+  const [editingMeta, setEditingMeta] = useState<CustomModelPrefill | null>(null);
+  const openEditor = async () => {
+    try {
+      setEditingMeta(await api.openCustomModelEditor(spec.id));
+    } catch (error) {
+      setNotice(String(error));
+    }
+  };
   const { st, dialogs, download, askDelete, removeLabel, removeAriaLabel } =
     useModelActions(model);
   const { spec } = st;
@@ -1168,7 +1212,7 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
           <button
             type="button"
             className="btn-quiet model-row-edit"
-            onClick={() => setEditingTags(true)}
+            onClick={() => void openEditor()}
           >
             {t("library.custom.editInfo")}
           </button>
@@ -1191,22 +1235,15 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
         />
       )}
       {dialogs}
-      {editingTags && (
-        <UseCaseEditorDialog
-          title={t("library.useCaseTags.title")}
-          hint={t("library.useCaseTags.hint")}
-          value={{ tasks: spec.userTaskTags ?? [], images: false }}
-          onSave={async (next) => {
-            try {
-              await api.setCustomModelTaskTags(spec.id, next.tasks);
-              await refreshModels();
-            } catch (error) {
-              // The dialog closes either way; a failed write leaves the old
-              // tags in place, so say so rather than pretending it saved.
-              setNotice(String(error));
-            }
+      {editingMeta && (
+        <CustomModelMetadataDialog
+          prefill={editingMeta}
+          onSaved={(modelId, needsDownload) => {
+            setEditingMeta(null);
+            if (needsDownload) startDownload(modelId);
+            void refreshModels();
           }}
-          onClose={() => setEditingTags(false)}
+          onClose={() => setEditingMeta(null)}
         />
       )}
     </li>

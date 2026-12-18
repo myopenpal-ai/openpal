@@ -55,6 +55,7 @@ export function freshInstallResponses(overrides: Record<string, unknown> = {}) {
     get_password_status: { passwordSet: true },
     get_account: null,
     get_models: [],
+    list_interest_models: [],
     // Fired once from `boot()` (state/store.ts) for Hugging Face models added
     // before OpenPal tracked group/license/release-date metadata. Resolves to
     // how many models it updated; 0 means "nothing to do", so nothing
