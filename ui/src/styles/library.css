@@ -371,6 +371,46 @@
   border-top: 1px solid var(--line-soft);
 }
 
+.library-section {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.library-section .library-others-head h2 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.library-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 28px;
+  padding: 28px 20px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-m);
+  text-align: center;
+}
+
+.library-empty h2 {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.library-empty p {
+  max-width: 420px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.library-empty .btn-ghost {
+  margin-top: 4px;
+}
+
 .library-others h2 {
   font-family: var(--font-display);
   font-size: 17px;
@@ -526,8 +566,9 @@
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) minmax(0, auto) auto auto auto auto;
   grid-template-areas:
-    "star name fit  size speed action menu"
-    ".    meta meta meta meta  meta   meta";
+    "star name  fit  size speed action menu"
+    ".    meta  meta meta meta  meta   meta"
+    ".    chips chips chips chips chips chips";
   align-items: center;
   column-gap: 10px;
   row-gap: 1px;
@@ -690,7 +731,30 @@
 .model-row-action {
   grid-area: action;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 4px;
+}
+
+.model-row-edit {
+  padding: 4px 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.model-row-capabilities {
+  grid-area: chips;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.model-capability-chip {
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 7px;
+  white-space: nowrap;
 }
 
 .model-row-menu-slot {
@@ -783,7 +847,8 @@
 .model-row-group {
   grid-template-areas:
     "star name summary summary summary action menu"
-    ".    meta meta    meta    meta    meta   meta";
+    ".    meta meta    meta    meta    meta   meta"
+    ".    chips chips  chips   chips   chips  chips";
 }
 
 .model-row-quants {
@@ -908,14 +973,16 @@
   .model-row {
     grid-template-columns: 26px minmax(0, 1fr) auto auto auto;
     grid-template-areas:
-      "star name fit  action menu"
-      ".    meta meta meta   meta";
+      "star name  fit  action menu"
+      ".    meta  meta meta   meta"
+      ".    chips chips chips chips";
   }
 
   .model-row-group {
     grid-template-areas:
       "star name summary action menu"
-      ".    meta meta    meta   meta";
+      ".    meta meta    meta   meta"
+      ".    chips chips  chips  chips";
   }
 
   .model-row-size,
