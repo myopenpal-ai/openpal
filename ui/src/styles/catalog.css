@@ -1,0 +1,508 @@
+/* Catalog page (views/Catalog.tsx) — every official model, one card per
+ * model group. Same page shell as the Models page; the cards are wider and
+ * denser because each one carries its task bars and an optional technical
+ * disclosure. */
+
+.catalog {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.catalog-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding-top: 16px;
+  min-height: 0;
+}
+
+.catalog-col {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 12px 36px 48px;
+}
+
+.catalog-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 24px;
+}
+
+.catalog-head h1 {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.catalog-head p {
+  color: var(--ink-soft);
+  max-width: 560px;
+}
+
+/* "Best for you": the remembered use-case profile and the backend's primary
+ * pick, in one calm block above the browsable list. */
+.catalog-hero {
+  margin-bottom: 22px;
+  padding: 16px 18px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-l);
+}
+
+.catalog-hero > h2 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+/* The strip's own paper surface would double up inside the hero. */
+.catalog-hero .use-case-strip {
+  margin-bottom: 12px;
+  padding: 0;
+  background: none;
+  border: none;
+}
+
+.catalog-hero-model {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.catalog-hero-copy {
+  flex: 1 1 300px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.catalog-hero-copy h3 {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.catalog-hero-headline {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.catalog-hero-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-hero-action {
+  flex: 0 1 250px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.catalog-hero-none {
+  color: var(--ink-soft);
+  font-size: 13.5px;
+}
+
+.catalog-offline {
+  margin-bottom: 14px;
+  padding: 9px 13px;
+  border-radius: var(--radius-s);
+  background: var(--paper-sunken);
+  border: 1px solid var(--line-soft);
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.catalog-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 22px 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.catalog-filters {
+  display: flex;
+  gap: 6px;
+}
+
+.catalog-count {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.catalog-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.catalog-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--paper-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-l);
+  padding: 18px 20px 14px;
+  box-shadow: var(--shadow-card);
+}
+
+.catalog-card.is-recommended {
+  border-color: var(--accent-line);
+}
+
+/* A greyed model is still a real, tryable-in-principle choice — it must read
+ * as "not for this Mac", never as a broken or disabled control. Dashed edge
+ * and muted copy, not a blanket opacity. */
+.catalog-card.is-unavailable {
+  border-style: dashed;
+  background: var(--paper);
+  box-shadow: none;
+}
+
+.catalog-card.is-unavailable .catalog-card-head h2 {
+  color: var(--ink-soft);
+}
+
+.catalog-card.is-unavailable .model-desc,
+.catalog-card.is-unavailable .catalog-variant,
+.catalog-card.is-unavailable .catalog-tasks {
+  color: var(--ink-faint);
+}
+
+.catalog-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.catalog-card-head h2 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.catalog-card-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.catalog-chips {
+  margin-top: 1px;
+}
+
+/* Task bars: a small labelled strength readout, decorative bars + sr-only
+ * scores so the information is not colour/width only. */
+.catalog-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.catalog-tasks-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.catalog-tasks ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 22px;
+}
+
+.catalog-tasks li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-task-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.catalog-task-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--paper-sunken);
+  overflow: hidden;
+}
+
+.catalog-task-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.catalog-card-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-variant {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+
+.catalog-speed {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-card-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.catalog-reason {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  background: var(--paper-sunken);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.catalog-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-download {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.catalog-offload-link {
+  white-space: normal;
+  text-align: left;
+}
+
+/* Technical details stay collapsed and out of the beginner's way. */
+.catalog-advanced {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 9px;
+  margin-top: 3px;
+}
+
+.catalog-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  padding: 0;
+}
+
+.catalog-advanced-chevron {
+  display: inline-block;
+  font-size: 10.5px;
+  transition: transform 0.15s ease;
+}
+
+.catalog-advanced-toggle[aria-expanded="true"] .catalog-advanced-chevron {
+  transform: rotate(90deg);
+}
+
+.catalog-advanced-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-s);
+}
+
+.catalog-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.catalog-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+
+.catalog-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.catalog-facts dt {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.catalog-facts dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.catalog-ladder h3,
+.catalog-benchmarks h3 {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin-bottom: 7px;
+}
+
+.catalog-ladder ul,
+.catalog-benchmarks ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.catalog-ladder li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.catalog-ladder-quant {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.catalog-ladder-size {
+  font-variant-numeric: tabular-nums;
+  min-width: 64px;
+}
+
+/* Per-file MTP status — never a model-wide claim. */
+.catalog-mtp {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink-faint);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.catalog-mtp.is-on {
+  color: var(--ok);
+  border-color: var(--ok-soft);
+  background: var(--ok-soft);
+}
+
+.catalog-benchmark-link {
+  font-size: 12.5px;
+  color: var(--accent);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.catalog-benchmark-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+
+@media (max-width: 600px) {
+  .catalog-hero {
+    padding: 13px 14px;
+  }
+
+  .catalog-card {
+    padding: 16px 15px 13px;
+  }
+
+  .catalog-tasks ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .catalog-card-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+
+  .catalog-card-badges {
+    justify-content: flex-start;
+  }
+
+  .catalog-hero-action {
+    flex-basis: 100%;
+  }
+}

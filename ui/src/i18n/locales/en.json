@@ -520,6 +520,7 @@
     },
     "emptyProject": "No chats in this project yet.",
     "more": "More",
+    "catalog": "Catalog",
     "models": "Models",
     "browse": "Browse",
     "plugins": "Plugins",
@@ -1482,6 +1483,66 @@
     }
   },
   "catalog": {
+    "title": "Catalog",
+    "subtitle": "Official OpenPal picks, explained in plain language.",
+    "filter": {
+      "label": "Show models",
+      "bestFits": "Best fits",
+      "all": "All models"
+    },
+    "hero": {
+      "title": "Best for you",
+      "noPick": "We can't suggest a model for this Mac yet. Browse the models below, or add your own on the Models page."
+    },
+    "count_one": "{{count}} model",
+    "count_other": "{{count}} models",
+    "empty": "No models are available right now.",
+    "emptyFiltered": "No models match this filter.",
+    "showAll": "Show all models",
+    "loading": "Loading models…",
+    "error": "Couldn't load the model catalog.",
+    "retry": "Try again",
+    "offline": "You're offline. Downloads need a connection.",
+    "download": "Download",
+    "inLibrary": "In your models",
+    "recommendedFlag": "Our pick for your Mac",
+    "variantLine": "{{quant}} · {{size}}",
+    "tasks": {
+      "label": "What it's good at",
+      "score": "{{label}}: {{score}} out of 100"
+    },
+    "capability": {
+      "reasoning": "Reasoning",
+      "toolUse": "Uses tools",
+      "multilingual": "Many languages"
+    },
+    "reason": {
+      "tooBig": "Needs more memory than this Mac has.",
+      "noDisk": "Not enough free disk space.",
+      "diskSlow": "Only runs slowly from disk.",
+      "tight": "Fits, but close other apps while you chat.",
+      "enableOffload": "Run huge models from disk (Settings)"
+    },
+    "advanced": {
+      "show": "Technical details",
+      "params": "Parameters",
+      "context": "Context length",
+      "contextValue": "{{value}} tokens",
+      "license": "License",
+      "released": "Released",
+      "unknown": "Unknown",
+      "quantizations": "Quantizations",
+      "default": "Default",
+      "recommended": "Recommended",
+      "mtpOn": "MTP",
+      "mtpOff": "No MTP",
+      "mtpOnTitle": "This file includes multi-token prediction heads the engine can use to answer faster.",
+      "mtpOffTitle": "This file has no verified multi-token prediction support.",
+      "benchmarks": "Benchmarks"
+    },
+    "benchmarks": {
+      "source": "Source: {{source}}"
+    },
     "forYou": {
       "label": "For you",
       "change": "Change what you use OpenPal for",

@@ -813,6 +813,9 @@ export default function Sidebar() {
             </button>
             {menuOpen && (
               <div className="menu">
+                <button type="button" className="menu-item" onClick={() => openMoreDialog("catalog")}>
+                  {t("sidebar.catalog")}
+                </button>
                 <button type="button" className="menu-item" onClick={() => openMoreDialog("library")}>
                   {t("sidebar.models")}
                 </button>

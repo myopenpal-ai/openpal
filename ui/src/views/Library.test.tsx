@@ -137,6 +137,26 @@ describe("Library", () => {
     ]);
   });
 
+  it("lists a non-curated catalog model only once it has bytes on disk", () => {
+    seed([
+      ...MODELS,
+      model(
+        { id: "qwen-cat-have", name: "Qwen3 14B", publisher: "Alibaba", curated: false },
+        { status: INSTALLED },
+      ),
+      model({ id: "qwen-cat-browse", name: "Qwen3 32B", publisher: "Alibaba", curated: false }),
+    ]);
+    render(<Library />);
+
+    const text = modelRows()
+      .map((r) => r.textContent)
+      .join(" ");
+    // Downloaded from the Catalog page: Models still shows what you have…
+    expect(text).toContain("Qwen3 14B");
+    // …while the rest of the official catalog stays on the Catalog page.
+    expect(text).not.toContain("Qwen3 32B");
+  });
+
   it("keeps each row's spec detail on the row instead of in off-screen columns", () => {
     render(<Library />);
     const row = modelRows().find((r) => r.textContent?.includes("Qwen3 8B"))!;

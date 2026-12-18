@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  CatalogIcon,
   CompassIcon,
   ModelsIcon,
   PuzzleIcon,
@@ -16,6 +17,7 @@ import {
   useStore,
   type MoreDialogPage,
 } from "../state/store";
+import Catalog from "./Catalog";
 import Library from "./Library";
 import Discover from "./Discover";
 import Plugins from "./Plugins";
@@ -49,11 +51,24 @@ const SearchIcon = () => (
  * the sidebar's More menu entries that open them. Settings' pages — one per
  * category, `SETTINGS_SECTIONS` — follow under their own heading. */
 const PAGES = [
+  { page: "catalog", label: "sidebar.catalog", Icon: CatalogIcon },
   { page: "library", label: "sidebar.models", Icon: ModelsIcon },
   { page: "discover", label: "sidebar.browse", Icon: CompassIcon },
   { page: "plugins", label: "sidebar.plugins", Icon: PuzzleIcon },
   { page: "skills", label: "sidebar.skills", Icon: SkillIcon },
 ] as const;
+
+/** The two pages that browse models. They stay mounted, hidden, while the
+ * user is on another page so going Models ↔ Catalog and back keeps the
+ * Models page exactly as it was (the curated dial's selection, the list's
+ * search/filters/scroll) — and so an in-flight Catalog download's progress
+ * isn't thrown away. Other pages keep today's mount-on-visit behaviour. */
+const MAIN_PAGES = ["catalog", "library"] as const;
+type MainPage = (typeof MAIN_PAGES)[number];
+
+function isMainPage(page: MoreDialogPage): page is MainPage {
+  return (MAIN_PAGES as readonly string[]).includes(page);
+}
 
 /** One thing the nav's search found: a page, or a setting on one of
  * Settings' pages — `where` names its category, and `reveal` is what to find
@@ -129,6 +144,16 @@ export default function MoreDialog({ page }: { page: MoreDialogPage }) {
   const navRef = useRef<HTMLElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  // Main pages mount on first visit and then stay mounted (hidden) for the
+  // rest of this dialog's life — see `MAIN_PAGES`.
+  const [mountedMain, setMountedMain] = useState<readonly MainPage[]>(() =>
+    isMainPage(page) ? [page] : [],
+  );
+  useEffect(() => {
+    if (!isMainPage(page)) return;
+    setMountedMain((prev) => (prev.includes(page) ? prev : [...prev, page]));
+  }, [page]);
+  const mounts = (p: MainPage) => p === page || mountedMain.includes(p);
   const entries = PAGES.filter((p) => moreDialogPageAvailable(p.page, { plugins, appInfo }));
   // Any Settings category names the dialog "Settings", like the More menu
   // entry that opened it; the category itself is the page's heading.
@@ -306,16 +331,28 @@ export default function MoreDialog({ page }: { page: MoreDialogPage }) {
           )}
         </nav>
         <div ref={pageRef} className="more-dialog-page">
-          {page === "library" ? (
-            <Library />
-          ) : page === "discover" ? (
-            <Discover />
-          ) : page === "plugins" ? (
-            <Plugins />
-          ) : page === "skills" ? (
-            <SkillsView />
-          ) : (
-            <SettingsSheet section={page} />
+          {mounts("catalog") && (
+            <div className="more-dialog-pane" hidden={page !== "catalog"}>
+              <Catalog />
+            </div>
+          )}
+          {mounts("library") && (
+            <div className="more-dialog-pane" hidden={page !== "library"}>
+              <Library />
+            </div>
+          )}
+          {!isMainPage(page) && (
+            <div className="more-dialog-pane">
+              {page === "discover" ? (
+                <Discover />
+              ) : page === "plugins" ? (
+                <Plugins />
+              ) : page === "skills" ? (
+                <SkillsView />
+              ) : (
+                <SettingsSheet section={page} />
+              )}
+            </div>
           )}
         </div>
       </div>

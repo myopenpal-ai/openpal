@@ -21,6 +21,17 @@ export const ModelsIcon = () => (
   </svg>
 );
 
+/** The Catalog page — a set of model cards, distinct from the Models page's
+ * single stack. */
+export const CatalogIcon = () => (
+  <svg {...iconProps}>
+    <rect x="3.5" y="4.5" width="7" height="7" rx="1.2" />
+    <rect x="13.5" y="4.5" width="7" height="7" rx="1.2" />
+    <rect x="3.5" y="13.5" width="7" height="6" rx="1.2" />
+    <rect x="13.5" y="13.5" width="7" height="6" rx="1.2" />
+  </svg>
+);
+
 export const CompassIcon = () => (
   <svg {...iconProps}>
     <circle cx="12" cy="12" r="8.5" />

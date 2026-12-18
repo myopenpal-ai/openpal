@@ -7,8 +7,28 @@ import { useStore } from "../state/store";
 import type { AppInfo, PluginInfo } from "../lib/types";
 
 // The pages themselves have their own tests; this one is about the dialog
-// around them, so each renders as nothing but a recognisable heading.
-vi.mock("./Library", () => ({ default: () => <h1>Library page</h1> }));
+// around them, so each renders as nothing but a recognisable heading. The
+// Library mock keeps a piece of local state so the keep-Models-mounted
+// behaviour below can be observed (an input's value).
+vi.mock("./Catalog", () => ({ default: () => <h1>Catalog page</h1> }));
+vi.mock("./Library", async () => {
+  const { useState } = await import("react");
+  return {
+    default: () => {
+      const [draft, setDraft] = useState("");
+      return (
+        <>
+          <h1>Library page</h1>
+          <input
+            aria-label="library draft"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        </>
+      );
+    },
+  };
+});
 vi.mock("./Discover", () => ({ default: () => <h1>Discover page</h1> }));
 vi.mock("./Plugins", () => ({ default: () => <h1>Plugins page</h1> }));
 vi.mock("./SkillsView", () => ({ default: () => <h1>Skills page</h1> }));
@@ -129,6 +149,23 @@ describe("MoreDialog", () => {
     expect(screen.getByRole("button", { name: "Skills" })).not.toHaveAttribute("aria-current");
   });
 
+  it("keeps the Models page state when visiting the Catalog and coming back", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "open skills" }));
+    const nav = screen.getByRole("navigation", { name: "More" });
+    await user.click(within(nav).getByRole("button", { name: "Models" }));
+    await user.type(screen.getByRole("textbox", { name: "library draft" }), "kept");
+
+    await user.click(within(nav).getByRole("button", { name: "Catalog" }));
+    expect(screen.getByRole("heading", { name: "Catalog page" })).toBeInTheDocument();
+    // Still mounted underneath, just hidden.
+    expect(screen.getByText("Library page")).not.toBeVisible();
+
+    await user.click(within(nav).getByRole("button", { name: "Models" }));
+    expect(screen.getByRole("textbox", { name: "library draft" })).toHaveValue("kept");
+  });
+
   it("lists Settings' categories under a Settings heading, each a page of its own", async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -192,18 +229,18 @@ describe("MoreDialog", () => {
     render(<Harness />);
     await user.click(screen.getByRole("button", { name: "open skills" }));
     // No add-ons listed and no model browser: Browse and Plugins are hidden.
-    expect(navEntries()).toEqual(["Models", "Skills", ...SETTINGS]);
+    expect(navEntries()).toEqual(["Catalog", "Models", "Skills", ...SETTINGS]);
 
     useStore.setState({
       plugins: [plugin({ capabilities: ["model-browser"], enabled: true })],
     });
     expect(await screen.findByRole("button", { name: "Browse" })).toBeInTheDocument();
-    expect(navEntries()).toEqual(["Models", "Browse", "Plugins", "Skills", ...SETTINGS]);
+    expect(navEntries()).toEqual(["Catalog", "Models", "Browse", "Plugins", "Skills", ...SETTINGS]);
 
     // Nothing to install add-ons into on Android (nor on portable builds).
     useStore.setState({ appInfo: { portable: false, isAndroid: true } as AppInfo });
     expect(await screen.findByRole("button", { name: "Browse" })).toBeInTheDocument();
-    expect(navEntries()).toEqual(["Models", "Browse", "Skills", ...SETTINGS]);
+    expect(navEntries()).toEqual(["Catalog", "Models", "Browse", "Skills", ...SETTINGS]);
   });
 
   it("searches pages and settings from above the nav, and opens what's picked", async () => {
@@ -223,7 +260,7 @@ describe("MoreDialog", () => {
     await user.keyboard("{Enter}");
     expect(screen.getByRole("heading", { name: "Settings page: chat" })).toBeInTheDocument();
     expect(searchField()).toHaveValue("");
-    expect(navEntries()).toEqual(["Models", "Skills", ...SETTINGS]);
+    expect(navEntries()).toEqual(["Catalog", "Models", "Skills", ...SETTINGS]);
     expect(within(nav).getByRole("button", { name: "Chat" })).toHaveFocus();
   });
 
@@ -303,7 +340,7 @@ describe("MoreDialog", () => {
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(searchField()).toHaveValue("");
-    expect(navEntries()).toEqual(["Models", "Skills", ...SETTINGS]);
+    expect(navEntries()).toEqual(["Catalog", "Models", "Skills", ...SETTINGS]);
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
