@@ -346,7 +346,7 @@ test("the sidebar's 'No model installed' pill opens the dialog on Models", async
   await page.getByRole("button", { name: /No model installed/ }).click();
 
   const dialog = page.getByRole("dialog", { name: "Models" });
-  await expect(dialog.getByRole("heading", { level: 1, name: "Models" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 1, name: "My models" })).toBeVisible();
   await expect(chatGreeting(page)).toBeAttached();
 });
 
@@ -390,7 +390,7 @@ test("Settings' 'Add your own models' switch puts the add form at the bottom of 
   const nav = dialog.getByRole("navigation", { name: "More" });
   const addModel = dialog.getByRole("heading", { level: 2, name: "Add your own model" });
   // Off by default: the beginner path is the curated picks.
-  await expect(dialog.getByRole("heading", { level: 1, name: "Models" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 1, name: "My models" })).toBeVisible();
   await expect(addModel).toHaveCount(0);
 
   await nav.getByRole("button", { name: "AI model" }).click();

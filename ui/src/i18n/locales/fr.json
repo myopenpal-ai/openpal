@@ -1021,7 +1021,7 @@
     "seeInLibrary": "Le voir dans votre bibliothèque de modèles →"
   },
   "library": {
-    "title": "Modèles",
+    "title": "Mes modèles",
     "subtitle": "Chaque modèle vit et fonctionne entièrement sur votre Mac. Choisissez celui qui vous convient. En changer ne prend que quelques secondes.",
     "showInFinder": "Afficher les téléchargements dans le Finder",
     "otherModelsHeading": "Tous les modèles",
@@ -1137,7 +1137,29 @@
       "hint": "Sert uniquement à suggérer ce modèle pour les tâches choisies. Cela ne change pas son fonctionnement.",
       "edit": "Choisir les usages",
       "metaLabel": "Usages : {{tags}}"
-    }
+    },
+    "section": {
+      "yours": "Vos modèles",
+      "downloading": "Téléchargements en cours",
+      "customs": "Modèles personnalisés"
+    },
+    "empty": {
+      "title": "Aucun modèle pour l'instant",
+      "body": "Parcourez le Catalogue pour télécharger un modèle officiel OpenPal.",
+      "action": "Ouvrir le Catalogue"
+    },
+    "custom": {
+      "editInfo": "Modifier les informations"
+    },
+    "capability": {
+      "vision": "Comprend les images",
+      "reasoning": "Raisonnement",
+      "toolUse": "Peut utiliser des outils",
+      "multilingual": "Multilingue",
+      "audio": "Comprend l'audio",
+      "mtp": "Plus rapide avec MTP"
+    },
+    "contextLength": "Contexte {{value}}"
   },
   "chatView": {
     "queued": {

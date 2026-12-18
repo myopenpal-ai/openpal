@@ -44,9 +44,13 @@ function spec(over: Record<string, unknown> & { id: string; name: string }) {
   };
 }
 
-/** Deliberately the worst realistic case for width: the longest fit label,
- * a long publisher, an MoE parameter string, a flag badge, and a model the
- * user added themselves (which is what makes the toolbar render). */
+function installed(sizeBytes = 4_590_807_392) {
+  return { type: "installed", data: { path: "/m/a.gguf", sizeBytes } };
+}
+
+/** Deliberately the worst realistic case for width: capability chips, long
+ * capability labels, a quant group, a custom row with Edit info, a partial
+ * download, and a model the user never downloaded (which must not appear). */
 const MODELS = [
   {
     spec: spec({
@@ -55,20 +59,52 @@ const MODELS = [
       curated: true,
       qualityScore: 30,
       vision: true,
+      capabilities: ["reasoning", "toolUse", "multilingual"],
+      mtp: true,
     }),
-    status: { type: "notInstalled" },
+    status: installed(),
     fit: "perfect",
     why: "Fits easily in your memory.",
     isRecommended: true,
-    favorite: false,
+    favorite: true,
   },
   {
-    spec: spec({ id: "gemma-4-e4b", name: "Gemma 4 E4B", curated: true, qualityScore: 68 }),
-    status: { type: "installed", data: { path: "/m/a.gguf", sizeBytes: 4_590_807_392 } },
+    spec: spec({
+      id: "gemma-4-e4b-q4",
+      name: "Gemma 4 E4B",
+      curated: true,
+      qualityScore: 68,
+      vision: true,
+      capabilities: ["reasoning", "toolUse"],
+      mtp: true,
+      groupId: "gemma-4-e4b",
+      isDefaultVariant: true,
+    }),
+    status: installed(),
     fit: "perfect",
     why: "Fits easily in your memory.",
     isRecommended: false,
-    favorite: true,
+    favorite: false,
+  },
+  {
+    spec: spec({
+      id: "gemma-4-e4b-q8",
+      name: "Gemma 4 E4B",
+      curated: true,
+      qualityScore: 68,
+      vision: true,
+      capabilities: ["reasoning", "toolUse"],
+      mtp: false,
+      groupId: "gemma-4-e4b",
+      isDefaultVariant: false,
+      quant: "Q8_0",
+      sizeBytes: 8_000_000_000,
+    }),
+    status: installed(8_000_000_000),
+    fit: "good",
+    why: "Fits comfortably.",
+    isRecommended: false,
+    favorite: false,
   },
   {
     spec: spec({
@@ -83,7 +119,7 @@ const MODELS = [
       sizeBytes: 11_800_000_000,
       qualityScore: 72,
     }),
-    status: { type: "notInstalled" },
+    status: installed(11_800_000_000),
     fit: "diskSlow",
     why: "Bigger than your memory.",
     isRecommended: false,
@@ -98,8 +134,11 @@ const MODELS = [
       groupId: "qwen/Qwen3.6-27B",
       license: "Apache 2.0",
       qualityScore: 60,
+      vision: true,
+      capabilities: ["reasoning", "multilingual"],
+      mtp: true,
     }),
-    status: { type: "notInstalled" },
+    status: installed(),
     fit: "tight",
     why: "A bit snug.",
     isRecommended: false,
@@ -107,24 +146,35 @@ const MODELS = [
   },
   {
     spec: spec({
-      id: "qwen-hf-q8",
-      name: "Qwen3.6 27B Instruct Q8",
-      publisher: "Alibaba (Qwen team)",
-      source: "huggingFace",
-      groupId: "qwen/Qwen3.6-27B",
-      quant: "Q8_0",
-      sizeBytes: 9_000_000_000,
-      qualityScore: 61,
+      id: "partial-download",
+      name: "Partial Download",
+      publisher: "Tiny Team",
+    }),
+    status: { type: "partiallyDownloaded", data: { receivedBytes: 1_000_000_000 } },
+    fit: "good",
+    why: "Fits comfortably.",
+    isRecommended: false,
+    favorite: false,
+  },
+  {
+    spec: spec({
+      id: "never-downloaded",
+      name: "Never Downloaded",
+      curated: true,
     }),
     status: { type: "notInstalled" },
-    fit: "tight",
-    why: "A bit snug.",
+    fit: "perfect",
+    why: "Fits easily.",
     isRecommended: false,
     favorite: false,
   },
 ];
 
-async function openModelsPage(page: Page, language: "en" | "fr") {
+async function openModelsPage(
+  page: Page,
+  language: "en" | "fr",
+  models: unknown[] = MODELS,
+) {
   const base = freshInstallResponses();
   await mockTauriIpc(page, {
     ...base,
@@ -134,17 +184,18 @@ async function openModelsPage(page: Page, language: "en" | "fr") {
       userName: "Ada",
       language,
     },
-    get_models: MODELS,
+    get_models: models,
   });
   await page.goto("/");
   // The Models page lives behind the sidebar's overflow menu, and these
   // labels are themselves translated. It opens as a page of the More dialog.
-  const models = language === "fr" ? "Modèles" : "Models";
+  const modelsLabel = language === "fr" ? "Modèles" : "Models";
   await page.getByRole("button", { name: language === "fr" ? "Plus" : "More", exact: true }).click();
-  await page.getByRole("button", { name: models }).click();
+  await page.getByRole("button", { name: modelsLabel }).click();
   // Scoped to the dialog: the chat stays mounted underneath, heading and all.
-  const dialog = page.getByRole("dialog", { name: models });
+  const dialog = page.getByRole("dialog", { name: modelsLabel });
   await expect(dialog.getByRole("heading", { level: 1 })).toBeVisible();
+  return dialog;
 }
 
 /** An explainer popover — told apart from the More dialog the page sits in,
@@ -210,31 +261,88 @@ for (const language of ["en", "fr"] as const) {
   });
 }
 
-test("the table is gone and every model is one row", async ({ page }) => {
-  await openModelsPage(page, "en");
-  expect(await page.locator("table").count()).toBe(0);
-  // Four top-level rows: three curated picks plus one group for the two
-  // quantizations sharing a Hugging Face repo.
-  await expect(page.locator(".model-list > .model-row")).toHaveCount(4);
-});
-
-test("a multi-quantization group collapses into one row and expands on demand", async ({
+test("the page shows installed official models, downloads, and Customs — never not-installed entries", async ({
   page,
 }) => {
-  await openModelsPage(page, "en");
-  const group = page.locator(".model-row-group");
+  const dialog = await openModelsPage(page, "en");
+  expect(await page.locator("table").count()).toBe(0);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+
+  await expect(dialog.getByRole("heading", { level: 2, name: "Your models" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 2, name: "Downloading" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 2, name: "Customs" })).toBeVisible();
+  await expect(dialog.getByText("Never Downloaded")).toHaveCount(0);
+
+  // Top-level rows: the E4B quant group, E2B, GPT-OSS and the Qwen custom row,
+  // plus the one partial download in its own section.
+  await expect(dialog.locator(".model-list > .model-row")).toHaveCount(5);
+});
+
+test("capability chips show verified capabilities and withhold audio", async ({ page }) => {
+  const dialog = await openModelsPage(page, "en");
+  const row = dialog.locator(".model-row", { hasText: "Gemma 4 E2B" });
+  await expect(row.getByText("Understands images")).toBeVisible();
+  await expect(row.getByText("Reasoning")).toBeVisible();
+  await expect(row.getByText("Can use tools")).toBeVisible();
+  await expect(row.getByText("Multilingual")).toBeVisible();
+  await expect(row.getByText("Faster with MTP")).toBeVisible();
+  await expect(dialog.getByText("Understands audio")).toHaveCount(0);
+});
+
+test("a multi-quantization group collapses into one row and expands on demand, with MTP per variant", async ({
+  page,
+}) => {
+  const dialog = await openModelsPage(page, "en");
+  const group = dialog.locator(".model-row-group");
   await expect(group).toHaveCount(1);
   await expect(group).toContainText("2 quantizations");
+  await expect(group).not.toContainText("Faster with MTP");
 
-  // Nothing in the group is installed or downloading, so it starts collapsed.
+  // Installed-only groups start collapsed; the ladder opens on demand.
   await expect(page.locator(".model-row-quants")).toHaveCount(0);
-  await page.getByRole("button", { name: /show the 2 quantizations/i }).click();
+  await dialog.getByRole("button", { name: /show the 2 quantizations/i }).click();
   await expect(page.locator(".model-row-quants .model-row")).toHaveCount(2);
+  const q4 = dialog.locator(".model-row-quant", { hasText: "Q4_K_M" });
+  const q8 = dialog.locator(".model-row-quant", { hasText: "Q8_0" });
+  await expect(q4).toContainText("Faster with MTP");
+  await expect(q8).not.toContainText("Faster with MTP");
+});
+
+test("a partial download sits in Downloading with Resume, not under Your models", async ({
+  page,
+}) => {
+  const dialog = await openModelsPage(page, "en");
+  const downloading = dialog.locator(".library-section", { hasText: "Downloading" });
+  const row = downloading.locator(".model-row", { hasText: "Partial Download" });
+  await expect(row).toBeVisible();
+  await expect(row.getByRole("button", { name: "Resume download" })).toBeVisible();
+  await expect(
+    dialog.locator(".library-section", { hasText: "Your models" }).getByText("Partial Download"),
+  ).toHaveCount(0);
+});
+
+test("a Customs row's Edit info action opens the metadata editor", async ({ page }) => {
+  const dialog = await openModelsPage(page, "en");
+  const row = dialog.locator(".model-row", { hasText: "Qwen3.6 27B Instruct" });
+  await row.getByRole("button", { name: "Edit info" }).click();
+  const editor = page.getByRole("dialog", { name: "What do you use this model for?" });
+  await expect(editor).toBeVisible();
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+test("an empty Models page points to the Catalog", async ({ page }) => {
+  const dialog = await openModelsPage(page, "en", [
+    MODELS.find((m) => m.spec.id === "never-downloaded"),
+  ]);
+  await expect(dialog.getByText("No models yet")).toBeVisible();
+  await dialog.getByRole("button", { name: "Open the Catalog" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Catalog" }).getByRole("heading", { level: 1, name: "Catalog" }),
+  ).toBeVisible();
 });
 
 test("the fit verdict is a small icon, not a block of text on every row", async ({ page }) => {
-  // French is where the wording hurt most — "Parfaitement adapté" ran about
-  // 145px, the widest thing on the line.
   await openModelsPage(page, "fr");
   // ~17px for the verdict glyph, ~31px when the perfect-fit bolt rides along
   // — against the ~145px "Parfaitement adapté" ran to as text.
@@ -313,18 +421,4 @@ test("a row's actions menu paints above the More dialog it opens from", async ({
     return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
   });
   expect(onTop, "the row menu is hidden behind the More dialog").toBe(true);
-});
-
-test("the curated picker is a radiogroup whose arrow keys change the spotlight card", async ({
-  page,
-}) => {
-  await openModelsPage(page, "en");
-  const stops = page.getByRole("radio");
-  await expect(stops).toHaveCount(3);
-
-  // Gemma 4 E2B is flagged as our pick, so the dial opens on it.
-  await expect(page.getByRole("heading", { level: 2, name: "Gemma 4 E2B" })).toBeVisible();
-  await stops.first().focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("heading", { level: 2, name: "Gemma 4 E4B" })).toBeVisible();
 });

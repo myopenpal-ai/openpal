@@ -295,6 +295,13 @@ export function architectureLabel(spec: { moe: boolean }): string {
  * otherwise the model's own `id` (so an ungrouped model is simply a group of
  * one). Mirrors Rust's `ModelSpec::group_key` in crates/core/src/types.rs —
  * keep both in sync. */
+/** "128k" / "1M" / "8192" — a compact context-window length for row metadata. */
+export function contextLengthLabel(tokens: number): string {
+  if (tokens >= 1_048_576) return `${Math.round(tokens / 1_048_576)}M`;
+  if (tokens >= 1024) return `${Math.round(tokens / 1024)}k`;
+  return `${tokens}`;
+}
+
 export function groupKey(spec: { id: string; groupId?: string | null }): string {
   return spec.groupId ?? spec.id;
 }

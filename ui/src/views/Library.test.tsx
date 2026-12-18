@@ -1,12 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "../i18n";
 import Library from "./Library";
 import { useStore } from "../state/store";
 import type { HardwareInfo, ModelInfo, ModelSpec, Settings, SystemReport } from "../lib/types";
 
-const { openModelsFolder, probeDiskSpeed, setModelFavorite, startEngine } = vi.hoisted(() => ({
+const {
+  openModelsFolder,
+  probeDiskSpeed,
+  setModelFavorite,
+  startEngine,
+  setCustomModelTaskTags,
+  deleteModel,
+  getModels,
+  getSettings,
+  getEngineStatus,
+} = vi.hoisted(() => ({
   openModelsFolder: vi.fn().mockResolvedValue(undefined),
   probeDiskSpeed: vi.fn().mockResolvedValue({
     bytesPerSec: 2_000_000_000,
@@ -16,10 +26,25 @@ const { openModelsFolder, probeDiskSpeed, setModelFavorite, startEngine } = vi.h
   }),
   setModelFavorite: vi.fn().mockResolvedValue(undefined),
   startEngine: vi.fn().mockResolvedValue(undefined),
+  setCustomModelTaskTags: vi.fn().mockResolvedValue(undefined),
+  deleteModel: vi.fn().mockResolvedValue(undefined),
+  getModels: vi.fn(),
+  getSettings: vi.fn(),
+  getEngineStatus: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
-  api: { openModelsFolder, probeDiskSpeed, setModelFavorite, startEngine },
+  api: {
+    openModelsFolder,
+    probeDiskSpeed,
+    setModelFavorite,
+    startEngine,
+    setCustomModelTaskTags,
+    deleteModel,
+    getModels,
+    getSettings,
+    getEngineStatus,
+  },
 }));
 
 function spec(overrides: Partial<ModelSpec> & { id: string }): ModelSpec {
@@ -69,6 +94,11 @@ const INSTALLED: ModelInfo["status"] = {
   data: { path: "/models/x.gguf", sizeBytes: 4 * 1024 ** 3 },
 };
 
+const PARTIAL: ModelInfo["status"] = {
+  type: "partiallyDownloaded",
+  data: { receivedBytes: 1024 ** 3 },
+};
+
 const HARDWARE: HardwareInfo = {
   chip: "Apple M2",
   isAppleSilicon: true,
@@ -80,18 +110,29 @@ const HARDWARE: HardwareInfo = {
   osVersion: "14.0",
 };
 
-/** Two curated picks (so the dial renders) plus a user-added model (so the
- * list toolbar renders — it stays hidden for a stock four-model install). */
+/** Installed official models, one installed custom model, and two entries that
+ * were never downloaded — those must never reach the page. */
 const MODELS: ModelInfo[] = [
-  model({ id: "gemma-e2b", name: "Gemma 4 E2B", publisher: "Google", curated: true, qualityScore: 30 }),
   model(
     { id: "gemma-e4b", name: "Gemma 4 E4B", publisher: "Google", curated: true, qualityScore: 68 },
     { status: INSTALLED, fit: "perfect" },
   ),
-  model({ id: "qwen-hf", name: "Qwen3 8B", publisher: "Alibaba", source: "huggingFace" }),
+  model(
+    { id: "gemma-e2b", name: "Gemma 4 E2B", publisher: "Google", curated: true, qualityScore: 30 },
+    { status: INSTALLED, fit: "good" },
+  ),
+  model(
+    { id: "qwen-hf", name: "Qwen3 8B", publisher: "Alibaba", source: "huggingFace" },
+    { status: INSTALLED },
+  ),
+  model({ id: "ghost-official", name: "Official Ghost", curated: true }),
+  model({ id: "ghost-custom", name: "Custom Ghost", source: "huggingFace" }),
 ];
 
-function seed(models: ModelInfo[] = MODELS) {
+function seed(
+  models: ModelInfo[] = MODELS,
+  extra: Partial<ReturnType<typeof useStore.getState>> = {},
+) {
   useStore.setState({
     models,
     report: { hardware: HARDWARE, recommendation: null } as unknown as SystemReport,
@@ -100,256 +141,243 @@ function seed(models: ModelInfo[] = MODELS) {
     engineBusy: false,
     downloads: {},
     downloadErrors: {},
-    // An empty cloud catalog hides that section, keeping these assertions to
-    // the local list.
+    moreDialogPage: "library",
+    view: "chat",
     cloudModels: [],
     cloudModelsError: null,
+    ...extra,
   });
 }
 
-/** The "All models" rows, excluding the spotlight card above them. */
-function modelRows() {
-  return within(screen.getByRole("list", { name: "" })).queryAllByRole("listitem");
+function section(name: string): HTMLElement {
+  const heading = screen.getByRole("heading", { level: 2, name });
+  return heading.closest("section")!;
+}
+
+/** Top-level rows (not quant sub-rows) in one section. */
+function modelRows(name = "Your models"): HTMLElement[] {
+  const list = section(name).querySelector(".model-list");
+  if (!list) return [];
+  return [...list.querySelectorAll<HTMLElement>(":scope > .model-row")];
+}
+
+function rowFor(name: string, sectionName = "Your models"): HTMLElement {
+  const row = modelRows(sectionName).find((r) => r.textContent?.includes(name));
+  if (!row) throw new Error(`No row for ${name}`);
+  return row;
 }
 
 describe("Library", () => {
   beforeEach(() => {
     seed();
+    getModels.mockResolvedValue(MODELS);
+    getSettings.mockResolvedValue({ autoLoadOnStartup: true, defaultModelId: null });
+    getEngineStatus.mockResolvedValue({ type: "stopped" });
+    setCustomModelTaskTags.mockClear();
+    deleteModel.mockClear();
     setModelFavorite.mockClear();
     openModelsFolder.mockClear();
+    startEngine.mockClear();
   });
 
-  it("renders every model as a list row, not a table", () => {
+  it("shows installed official models and Customs, and never not-installed entries", () => {
     const { container } = render(<Library />);
-    // The 13-column table this replaced is gone; a table is what forced the
-    // horizontal scrolling the rewrite exists to remove.
+
+    expect(screen.getByRole("heading", { level: 1, name: "My models" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Your models" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Customs" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Downloading" })).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(container.querySelector("table")).toBeNull();
 
-    const rows = modelRows();
-    expect(rows).toHaveLength(3);
-    // Default "recommended" order: what's already on disk first, then by fit,
-    // then by quality — so the installed E4B leads, and Qwen (qualityScore 50)
-    // comes before E2B (30). Not the order the store handed them over in.
-    expect(rows.map((r) => r.textContent)).toEqual([
+    expect(modelRows("Your models").map((r) => r.textContent)).toEqual([
       expect.stringContaining("Gemma 4 E4B"),
-      expect.stringContaining("Qwen3 8B"),
       expect.stringContaining("Gemma 4 E2B"),
     ]);
+    expect(modelRows("Customs").map((r) => r.textContent)).toEqual([
+      expect.stringContaining("Qwen3 8B"),
+    ]);
+    expect(container.textContent).not.toContain("Official Ghost");
+    expect(container.textContent).not.toContain("Custom Ghost");
   });
 
-  it("lists a non-curated catalog model only once it has bytes on disk", () => {
+  it("hides Customs when the user has added no custom models", () => {
+    seed(MODELS.filter((m) => m.spec.source === "catalog" && m.status.type === "installed"));
+    render(<Library />);
+    expect(screen.queryByRole("heading", { level: 2, name: "Customs" })).toBeNull();
+  });
+
+  it("keeps a downloaded official model under Your models even after it stops being curated", () => {
     seed([
-      ...MODELS,
       model(
-        { id: "qwen-cat-have", name: "Qwen3 14B", publisher: "Alibaba", curated: false },
+        { id: "old-pick", name: "Former Pick", curated: false, source: "catalog" },
         { status: INSTALLED },
       ),
-      model({ id: "qwen-cat-browse", name: "Qwen3 32B", publisher: "Alibaba", curated: false }),
     ]);
     render(<Library />);
-
-    const text = modelRows()
-      .map((r) => r.textContent)
-      .join(" ");
-    // Downloaded from the Catalog page: Models still shows what you have…
-    expect(text).toContain("Qwen3 14B");
-    // …while the rest of the official catalog stays on the Catalog page.
-    expect(text).not.toContain("Qwen3 32B");
+    expect(modelRows("Your models")[0]).toHaveTextContent("Former Pick");
   });
 
-  it("keeps each row's spec detail on the row instead of in off-screen columns", () => {
+  it("shows the empty state and sends the user to the Catalog when nothing is installed or downloading", async () => {
+    const user = userEvent.setup();
+    seed(MODELS.filter((m) => m.status.type === "notInstalled"));
     render(<Library />);
-    const row = modelRows().find((r) => r.textContent?.includes("Qwen3 8B"))!;
-    // Author, parameters, architecture, quantization and license were five
-    // separate table columns; they all live on the row's second line now.
-    expect(row).toHaveTextContent("Alibaba");
+
+    expect(screen.getByText("No models yet")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Your models" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open the Catalog" }));
+    expect(useStore.getState().moreDialogPage).toBe("catalog");
+  });
+
+  it("keeps each row's spec detail, quant, context, size and estimated speed on the row", () => {
+    seed([
+      model(
+        {
+          id: "spec-row",
+          name: "Gemma 4 E4B",
+          publisher: "Google",
+          curated: true,
+          contextMax: 131072,
+          quant: "Q4_K_M",
+        },
+        { status: INSTALLED, fit: "perfect" },
+      ),
+    ]);
+    render(<Library />);
+    const row = rowFor("Gemma 4 E4B");
+    expect(row).toHaveTextContent("Google");
     expect(row).toHaveTextContent("8B");
     expect(row).toHaveTextContent("Dense");
     expect(row).toHaveTextContent("Q4_K_M");
+    expect(row).toHaveTextContent("128k context");
     expect(row).toHaveTextContent("Apache 2.0");
+    expect(row.querySelector(".model-row-size")).toHaveTextContent("4 GB");
+    expect(row.querySelector(".model-row-speed")).not.toHaveTextContent("-");
   });
 
-  describe("the curated picker", () => {
-    it("is a radiogroup with one stop per curated model, ordered fast to smart", () => {
-      render(<Library />);
-      const group = screen.getByRole("radiogroup");
-      const stops = within(group).getAllByRole("radio");
-      expect(stops.map((s) => s.textContent)).toEqual([
-        expect.stringContaining("Gemma 4 E2B"),
-        expect.stringContaining("Gemma 4 E4B"),
-      ]);
-    });
-
-    it("collapses a multi-variant curated group to the recommended variant", () => {
+  describe("capabilities", () => {
+    it("shows only verified capability chips and withholds audio", () => {
       seed([
-        model({ id: "gemma-e2b", name: "Gemma 4 E2B", curated: true, qualityScore: 30 }),
-        model({
-          id: "qwen-q4",
-          name: "Qwen 4",
-          groupId: "qwen-4",
-          curated: true,
-          qualityScore: 70,
-          isDefaultVariant: true,
-          sizeBytes: 3 * 1024 ** 3,
-          quant: "Q4_K_M",
-        }),
         model(
           {
-            id: "qwen-q3",
-            name: "Qwen 4",
-            groupId: "qwen-4",
-            curated: true,
-            qualityScore: 65,
-            isDefaultVariant: false,
-            sizeBytes: 2 * 1024 ** 3,
-            quant: "Q3_K_M",
+            id: "caps",
+            name: "Capable",
+            vision: true,
+            capabilities: ["reasoning", "toolUse", "multilingual", "audio", "mystery"],
           },
-          { isRecommended: true },
+          { status: INSTALLED },
         ),
       ]);
       render(<Library />);
-
-      const stops = within(screen.getByRole("radiogroup")).getAllByRole("radio");
-      expect(stops).toHaveLength(2);
-      const qwenStops = stops.filter((s) => s.textContent?.includes("Qwen 4"));
-      expect(qwenStops).toHaveLength(1);
-      // The recommended sibling (the lighter Q3), not the group's first/default member.
-      expect(qwenStops[0]).toHaveTextContent("2 GB");
-    });
-
-    it("moves the selection with the arrow keys and keeps exactly one stop checked", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-      const stops = within(screen.getByRole("radiogroup")).getAllByRole("radio");
-
-      // Nothing is recommended in this fixture, so the default lands on the
-      // first stop (the middle of a 2-stop dial rounds down).
-      expect(stops[0]).toBeChecked();
-
-      stops[0].focus();
-      await user.keyboard("{ArrowRight}");
-      expect(stops[1]).toBeChecked();
-      expect(stops[0]).not.toBeChecked();
-
-      await user.keyboard("{ArrowLeft}");
-      expect(stops[0]).toBeChecked();
-    });
-
-    it("roves the tab stop so the dial is a single stop in the tab order", async () => {
-      render(<Library />);
-      const stops = within(screen.getByRole("radiogroup")).getAllByRole("radio");
-      expect(stops[0]).toHaveAttribute("tabindex", "0");
-      expect(stops[1]).toHaveAttribute("tabindex", "-1");
-    });
-
-    it("shows the selected model's card below it", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-      const stops = within(screen.getByRole("radiogroup")).getAllByRole("radio");
-
-      expect(screen.getByRole("heading", { level: 2, name: "Gemma 4 E2B" })).toBeInTheDocument();
-      await user.click(stops[1]);
-      expect(screen.getByRole("heading", { level: 2, name: "Gemma 4 E4B" })).toBeInTheDocument();
+      const row = rowFor("Capable");
+      const chips = within(row).getByText("Understands images").parentElement!;
+      expect(chips).toHaveTextContent("Understands images");
+      expect(chips).toHaveTextContent("Reasoning");
+      expect(chips).toHaveTextContent("Can use tools");
+      expect(chips).toHaveTextContent("Multilingual");
+      expect(chips).not.toHaveTextContent("Understands audio");
+      expect(chips).not.toHaveTextContent("mystery");
     });
   });
 
-  describe("the list toolbar", () => {
-    it("narrows the list as you search, by name and by author", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-      const search = screen.getByRole("textbox", { name: /search models/i });
+  describe("quant ladders", () => {
+    const variants = () =>
+      seed([
+        model(
+          {
+            id: "qwen-q4",
+            name: "Qwen 4",
+            groupId: "qwen-4",
+            quant: "Q4_K_M",
+            vision: true,
+            capabilities: ["reasoning", "audio"],
+            mtp: true,
+            sizeBytes: 3 * 1024 ** 3,
+            contextMax: 131072,
+          },
+          { status: INSTALLED, fit: "perfect", isRecommended: true },
+        ),
+        model(
+          {
+            id: "qwen-q8",
+            name: "Qwen 4",
+            groupId: "qwen-4",
+            quant: "Q8_0",
+            vision: true,
+            capabilities: ["reasoning"],
+            mtp: false,
+            sizeBytes: 6 * 1024 ** 3,
+            contextMax: 131072,
+          },
+          { status: INSTALLED },
+        ),
+      ]);
 
-      await user.type(search, "qwen");
+    it("collapses installed variants under one parent row and expands on demand", async () => {
+      const user = userEvent.setup();
+      variants();
+      render(<Library />);
+
       expect(modelRows()).toHaveLength(1);
-      expect(modelRows()[0]).toHaveTextContent("Qwen3 8B");
+      const group = modelRows()[0];
+      expect(group).toHaveTextContent("Qwen 4");
+      expect(group).toHaveTextContent("2 quantizations");
+      expect(group.querySelector(".model-row-quants")).toBeNull();
+      expect(group).not.toHaveTextContent("Faster with MTP");
+      expect(group).toHaveTextContent("Understands images");
+      expect(group).toHaveTextContent("Reasoning");
+      expect(group).not.toHaveTextContent("Understands audio");
 
-      await user.clear(search);
-      await user.type(search, "google");
-      expect(modelRows()).toHaveLength(2);
+      await user.click(within(group).getByRole("button", { name: /show the 2 quantizations/i }));
+      const quants = [...group.querySelectorAll<HTMLElement>(".model-row-quants .model-row")];
+      expect(quants).toHaveLength(2);
+      const q4 = quants.find((q) => q.textContent?.includes("Q4_K_M"))!;
+      const q8 = quants.find((q) => q.textContent?.includes("Q8_0"))!;
+      expect(q4).toHaveTextContent("Faster with MTP");
+      expect(q4).toHaveTextContent("Reasoning");
+      expect(q4).toHaveTextContent("128k context");
+      expect(q4).not.toHaveTextContent("Understands audio");
+      expect(q8).not.toHaveTextContent("Faster with MTP");
+      expect(q8).toHaveTextContent("Reasoning");
     });
 
-    it("ignores accents and case, so a French query matches", async () => {
-      const user = userEvent.setup();
-      seed([model({ id: "accented", name: "Modèle Français", source: "huggingFace" })]);
-      render(<Library />);
-
-      await user.type(screen.getByRole("textbox", { name: /search models/i }), "modele");
-      expect(modelRows()).toHaveLength(1);
-    });
-
-    it("narrows the list with the filter chips", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-
-      await user.click(screen.getByRole("button", { name: "Installed" }));
-      expect(modelRows()).toHaveLength(1);
-      expect(modelRows()[0]).toHaveTextContent("Gemma 4 E4B");
-
-      await user.click(screen.getByRole("button", { name: "All" }));
-      expect(modelRows()).toHaveLength(3);
-    });
-
-    it("offers a way back when a filter leaves nothing, rather than a blank section", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-
-      await user.type(screen.getByRole("textbox", { name: /search models/i }), "nothing-matches");
-      expect(screen.queryByRole("list", { name: "" })).toBeNull();
-
-      const empty = screen.getByRole("status");
-      expect(empty).toHaveTextContent(/no models match/i);
-      await user.click(within(empty).getByRole("button", { name: /clear search and filters/i }));
-      expect(modelRows()).toHaveLength(3);
-    });
-
-    it("stays hidden for a stock install, where there is nothing to navigate", () => {
-      seed(MODELS.filter((m) => m.spec.curated));
-      render(<Library />);
-      expect(screen.queryByRole("textbox", { name: /search models/i })).toBeNull();
-    });
-  });
-
-  describe("the row overflow menu", () => {
-    it("names the model it acts on, so repeated actions are distinguishable", () => {
-      render(<Library />);
-      expect(
-        screen.getByRole("button", { name: "More actions for Gemma 4 E4B" }),
-      ).toBeInTheDocument();
-      // Nothing destructive is possible for a model that isn't downloaded, so
-      // it gets no menu at all rather than an empty one.
-      expect(screen.queryByRole("button", { name: "More actions for Qwen3 8B" })).toBeNull();
-    });
-
-    it("opens, closes on Escape, and returns focus to its trigger", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-      const trigger = screen.getByRole("button", { name: "More actions for Gemma 4 E4B" });
-
-      expect(trigger).toHaveAttribute("aria-expanded", "false");
-      await user.click(trigger);
-      expect(trigger).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("button", { name: "Remove Gemma 4 E4B" })).toBeInTheDocument();
-
-      await user.keyboard("{Escape}");
-      expect(trigger).toHaveAttribute("aria-expanded", "false");
-      expect(trigger).toHaveFocus();
-    });
-
-    it("confirms a removal in a dialog rather than inline, so the row cannot change height", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-
-      await user.click(screen.getByRole("button", { name: "More actions for Gemma 4 E4B" }));
-      await user.click(screen.getByRole("button", { name: "Remove Gemma 4 E4B" }));
-
-      const dialog = screen.getByRole("alertdialog");
-      expect(dialog).toHaveTextContent(/Remove Gemma 4 E4B\?/);
-    });
-  });
-
-  describe("a download in flight", () => {
-    beforeEach(() => {
+    it("opens a group automatically when one of its variants is running", () => {
+      variants();
       useStore.setState({
+        engine: {
+          type: "running",
+          data: { modelId: "qwen-q8", port: 1, diskSlow: false, autoUnloadAt: null },
+        },
+      });
+      render(<Library />);
+      const group = modelRows()[0];
+      expect(group).toHaveTextContent("✓ In use");
+      expect(group.querySelectorAll(".model-row-quants .model-row")).toHaveLength(2);
+    });
+  });
+
+  describe("downloading", () => {
+    it("puts partial downloads in Downloading, never in Your models, and offers Resume", () => {
+      seed([
+        model(
+          { id: "partial-official", name: "Half Downloaded", source: "catalog" },
+          { status: PARTIAL },
+        ),
+        ...MODELS.slice(0, 2),
+      ]);
+      render(<Library />);
+      expect(screen.getByRole("heading", { level: 2, name: "Downloading" })).toBeInTheDocument();
+      const row = rowFor("Half Downloaded", "Downloading");
+      expect(row).toHaveTextContent("1 GB of 4 GB");
+      expect(within(row).getByRole("button", { name: "Resume download" })).toBeInTheDocument();
+      expect(modelRows("Your models").map((r) => r.textContent).join(" ")).not.toContain(
+        "Half Downloaded",
+      );
+    });
+
+    it("shows live progress and cancel for an active download", async () => {
+      const user = userEvent.setup();
+      seed([...MODELS.slice(0, 2), model({ id: "qwen-hf", name: "Qwen3 8B", source: "huggingFace" })], {
         downloads: {
           "qwen-hf": {
             receivedBytes: 1024 ** 3,
@@ -359,122 +387,218 @@ describe("Library", () => {
           },
         },
       });
-    });
-
-    it("reports progress on the row's own second line, so the row cannot grow", () => {
       render(<Library />);
-      const row = modelRows().find((r) => r.textContent?.includes("Qwen3 8B"))!;
-      // The bar is absolutely positioned on the row's bottom edge; the
-      // byte counter replaces the spec line rather than adding a third one.
+      const row = rowFor("Qwen3 8B", "Downloading");
       expect(
         within(row).getByRole("progressbar", { name: "Downloading Qwen3 8B" }),
       ).toBeInTheDocument();
       expect(row).toHaveTextContent("1 GB of 4 GB");
-      expect(row.querySelectorAll(".model-row-meta")).toHaveLength(1);
-      // The spec line is gone while downloading, not stacked underneath.
-      expect(row).not.toHaveTextContent("Dense");
-    });
-
-    it("offers cancel in the overflow menu instead of a second inline button", async () => {
-      const user = userEvent.setup();
-      render(<Library />);
-      // Within this row, the download button is gone while it's in flight —
-      // other rows and the spotlight card still have their own.
-      const row = modelRows().find((r) => r.textContent?.includes("Qwen3 8B"))!;
       expect(within(row).queryByRole("button", { name: /download · /i })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "More actions for Qwen3 8B" }));
+      await user.click(within(row).getByRole("button", { name: "More actions for Qwen3 8B" }));
       expect(
         screen.getByRole("button", { name: "Cancel downloading Qwen3 8B" }),
       ).toBeInTheDocument();
     });
+
+    it("announces a failed download on the row and keeps a way to retry", () => {
+      seed([model({ id: "partial", name: "Half Downloaded" }, { status: PARTIAL })], {
+        downloadErrors: { partial: "Network unreachable" },
+      });
+      render(<Library />);
+      const row = rowFor("Half Downloaded", "Downloading");
+      expect(within(row).getByRole("alert")).toHaveTextContent("Network unreachable");
+      expect(within(row).getByRole("button", { name: "Resume download" })).toBeInTheDocument();
+    });
+
+    it("keeps the running model visible in Downloading while its status lags mid-download", () => {
+      seed([model({ id: "running", name: "Running Model" })], {
+        downloads: {
+          running: { receivedBytes: 0, totalBytes: 4 * 1024 ** 3, bytesPerSec: 0, etaSeconds: 0 },
+        },
+        engine: {
+          type: "running",
+          data: { modelId: "running", port: 1, diskSlow: false, autoUnloadAt: null },
+        },
+      });
+      render(<Library />);
+      const row = rowFor("Running Model", "Downloading");
+      expect(row).toHaveTextContent("✓ In use");
+      expect(within(row).getByRole("progressbar")).toBeInTheDocument();
+    });
   });
 
-  it("announces a failed download on the row and keeps a way to retry", () => {
-    // `downloadErrors` outlives the progress entry — it is cleared only by
-    // the next attempt — so the row has to have somewhere to put it.
-    useStore.setState({ downloadErrors: { "qwen-hf": "Network unreachable" } });
-    render(<Library />);
-    const row = modelRows().find((r) => r.textContent?.includes("Qwen3 8B"))!;
-    const alert = within(row).getByRole("alert");
-    expect(alert).toHaveTextContent("Network unreachable");
-    expect(within(row).getByRole("button", { name: /download · /i })).toBeInTheDocument();
+  describe("customs", () => {
+    it("opens the custom model editor from the visible Edit info action", async () => {
+      const user = userEvent.setup();
+      render(<Library />);
+      const row = rowFor("Qwen3 8B", "Customs");
+      const edit = within(row).getByRole("button", { name: "Edit info" });
+      await user.click(edit);
+      expect(
+        screen.getByRole("dialog", { name: "What do you use this model for?" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(setCustomModelTaskTags).toHaveBeenCalledWith("qwen-hf", []),
+      );
+    });
+  });
+
+  describe("the list toolbar", () => {
+    const many = () => [
+      ...Array.from({ length: 5 }, (_, i) =>
+        model({ id: `official-${i}`, name: `Official ${i}` }, { status: INSTALLED }),
+      ),
+      model({ id: "custom-tool", name: "Custom Tool", source: "huggingFace" }, { status: INSTALLED }),
+    ];
+
+    it("stays hidden for a stock install, where there is nothing to navigate", () => {
+      render(<Library />);
+      expect(screen.queryByRole("textbox", { name: /search models/i })).toBeNull();
+    });
+
+    it("appears once a list has enough groups and filters only its own section", async () => {
+      const user = userEvent.setup();
+      seed(many());
+      render(<Library />);
+      const search = screen.getByRole("textbox", { name: /search models/i });
+      await user.type(search, "official 1");
+      expect(modelRows("Your models")).toHaveLength(1);
+      expect(modelRows("Your models")[0]).toHaveTextContent("Official 1");
+      expect(modelRows("Customs")).toHaveLength(1);
+      expect(modelRows("Customs")[0]).toHaveTextContent("Custom Tool");
+    });
+
+    it("ignores accents and case, so a French query matches", async () => {
+      const user = userEvent.setup();
+      seed([
+        ...Array.from({ length: 5 }, (_, i) =>
+          model({ id: `accent-${i}`, name: `Model ${i}` }, { status: INSTALLED }),
+        ),
+        model({ id: "accented", name: "Modèle Français" }, { status: INSTALLED }),
+      ]);
+      render(<Library />);
+      await user.type(screen.getByRole("textbox", { name: /search models/i }), "modele");
+      expect(modelRows()).toHaveLength(1);
+    });
+
+    it("filters out models that are slow from disk and offers a way back when nothing matches", async () => {
+      const user = userEvent.setup();
+      seed([
+        ...Array.from({ length: 4 }, (_, i) =>
+          model({ id: `ok-${i}`, name: `OK ${i}` }, { status: INSTALLED }),
+        ),
+        model({ id: "disk", name: "Disk Model" }, { status: INSTALLED, fit: "diskSlow" }),
+      ]);
+      render(<Library />);
+      await user.click(screen.getByRole("button", { name: "Fits this Mac" }));
+      expect(modelRows()).toHaveLength(4);
+      expect(modelRows().map((r) => r.textContent).join(" ")).not.toContain("Disk Model");
+
+      await user.type(screen.getByRole("textbox", { name: /search models/i }), "nothing-matches");
+      const empty = within(section("Your models")).getByRole("status");
+      expect(empty).toHaveTextContent(/no models match/i);
+      await user.click(within(empty).getByRole("button", { name: /clear search and filters/i }));
+      expect(modelRows()).toHaveLength(5);
+    });
+
+    it("sorts each section by name", async () => {
+      const user = userEvent.setup();
+      seed([
+        model({ id: "z", name: "Zeta" }, { status: INSTALLED, favorite: true }),
+        model({ id: "a", name: "Alpha" }, { status: INSTALLED }),
+        ...Array.from({ length: 3 }, (_, i) =>
+          model({ id: `m-${i}`, name: `Middle ${i}` }, { status: INSTALLED }),
+        ),
+      ]);
+      render(<Library />);
+      expect(modelRows()[0]).toHaveTextContent("Zeta");
+      await user.selectOptions(screen.getByRole("combobox", { name: "Sort by" }), "name");
+      expect(modelRows()[0]).toHaveTextContent("Alpha");
+      await user.selectOptions(screen.getByRole("combobox", { name: "Sort by" }), "recommended");
+      expect(modelRows()[0]).toHaveTextContent("Zeta");
+    });
+  });
+
+  describe("row actions", () => {
+    it("opens a row's overflow menu, closes on Escape, and returns focus", async () => {
+      const user = userEvent.setup();
+      render(<Library />);
+      const trigger = screen.getByRole("button", { name: "More actions for Gemma 4 E4B" });
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await user.click(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "Remove Gemma 4 E4B" })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger).toHaveFocus();
+    });
+
+    it("confirms a removal in a dialog", async () => {
+      const user = userEvent.setup();
+      render(<Library />);
+      await user.click(screen.getByRole("button", { name: "More actions for Gemma 4 E4B" }));
+      await user.click(screen.getByRole("button", { name: "Remove Gemma 4 E4B" }));
+      expect(screen.getByRole("alertdialog")).toHaveTextContent(/Remove Gemma 4 E4B\?/);
+    });
+
+    it("deleting the last model leaves the Catalog-pointing empty state", async () => {
+      const user = userEvent.setup();
+      seed([model({ id: "only", name: "Only Model" }, { status: INSTALLED })]);
+      getModels.mockResolvedValue([]);
+      render(<Library />);
+      await user.click(screen.getByRole("button", { name: "More actions for Only Model" }));
+      await user.click(screen.getByRole("button", { name: "Remove Only Model" }));
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Open the Catalog" })).toBeInTheDocument(),
+      );
+      expect(deleteModel).toHaveBeenCalledWith("only");
+    });
+
+    it("deleting the running model is still possible from its row menu", async () => {
+      const user = userEvent.setup();
+      seed([model({ id: "running", name: "Running Model" }, { status: INSTALLED })], {
+        engine: {
+          type: "running",
+          data: { modelId: "running", port: 1, diskSlow: false, autoUnloadAt: null },
+        },
+      });
+      getModels.mockResolvedValue([]);
+      render(<Library />);
+      const row = rowFor("Running Model");
+      expect(row).toHaveTextContent("✓ In use");
+      await user.click(within(row).getByRole("button", { name: "More actions for Running Model" }));
+      await user.click(screen.getByRole("button", { name: "Remove Running Model" }));
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(deleteModel).toHaveBeenCalledWith("running"));
+    });
   });
 
   describe("the fit verdict", () => {
-    it("explains itself on hover and to a screen reader, not as text on the row", () => {
+    it("explains itself on hover and to a screen reader", () => {
       render(<Library />);
-      const row = modelRows().find((r) => r.textContent?.includes("Gemma 4 E4B"))!;
+      const row = rowFor("Gemma 4 E4B");
       const fit = row.querySelector(".model-fit")!;
-      // The verdict and its explanation both survive — they just aren't 145px
-      // of visible text on every row any more.
       expect(fit).toHaveAttribute("title", expect.stringContaining("Perfect fit"));
       expect(fit).toHaveAttribute("title", expect.stringContaining("memory to spare"));
       expect(fit).toHaveTextContent("Perfect fit");
       expect(fit.querySelector("svg")).toBeInTheDocument();
     });
 
-    it("marks a perfect fit with an extra bolt, so it reads as faster than merely good", () => {
+    it("marks a perfect fit with an extra bolt", () => {
       render(<Library />);
-      const glyphs = (name: string) => {
-        const row = modelRows().find((r) => r.textContent?.includes(name))!;
-        return row.querySelectorAll(".model-fit svg").length;
-      };
-      // Gemma 4 E4B is a perfect fit here, Qwen3 8B only a good one. Both
-      // share the check; the bolt is what separates them.
+      const glyphs = (name: string) => rowFor(name).querySelectorAll(".model-fit svg").length;
       expect(glyphs("Gemma 4 E4B")).toBe(2);
-      expect(glyphs("Qwen3 8B")).toBe(1);
-      const row = modelRows().find((r) => r.textContent?.includes("Gemma 4 E4B"))!;
-      expect(row.querySelector(".model-fit-bolt")).toBeInTheDocument();
+      expect(glyphs("Gemma 4 E2B")).toBe(1);
     });
 
-    it("marks both doesn't-fit levels with the same red cross, and separates them in words", () => {
-      // The icon set carries exactly two distinctions: fits or doesn't, and
-      // fastest or not. "Good fit"/"A bit snug" share the check and differ by
-      // colour; "Slow — runs from disk"/"Too big" share the cross and are
-      // visually identical, so the wording is the only thing telling them
-      // apart — which is why every indicator carries it.
-      seed([
-        // Non-catalog, because the list deliberately excludes non-curated
-        // catalog entries — a plain `spec()` would render an empty list.
-        model({ id: "disk", name: "Disk Model", source: "huggingFace" }, { fit: "diskSlow" }),
-        model(
-          { id: "big", name: "Big Model", source: "huggingFace" },
-          { fit: "tooBig", status: INSTALLED },
-        ),
-      ]);
-      render(<Library />);
-      const fitOf = (name: string) =>
-        modelRows().find((r) => r.textContent?.includes(name))!.querySelector(".model-fit")!;
-
-      const disk = fitOf("Disk Model");
-      const big = fitOf("Big Model");
-      // Same glyph, same tone, one each — no qualifier on either.
-      expect(disk.querySelector("svg")!.innerHTML).toEqual(big.querySelector("svg")!.innerHTML);
-      expect(disk).toHaveClass("is-bad");
-      expect(big).toHaveClass("is-bad");
-      expect(disk.querySelectorAll("svg")).toHaveLength(1);
-      expect(big.querySelectorAll("svg")).toHaveLength(1);
-      // The wording is where the difference lives.
-      expect(disk.getAttribute("title")).not.toEqual(big.getAttribute("title"));
-      expect(disk.getAttribute("title")).toMatch(/can still be used/i);
-      expect(big.getAttribute("title")).toMatch(/more memory than this Mac has/i);
-    });
-
-    it("says a disk-streamed model doesn't fit in memory but is still usable", () => {
-      seed([model({ id: "disk", name: "Disk Model", source: "huggingFace" }, { fit: "diskSlow" })]);
-      render(<Library />);
-      const fit = modelRows()[0].querySelector(".model-fit")!;
-      const title = fit.getAttribute("title")!;
-      expect(title).toMatch(/doesn't fit in your memory/i);
-      expect(title).toMatch(/can still be used/i);
-      expect(title).toMatch(/far slower/i);
-    });
-
-    it("explains every level in a legend beside the heading", async () => {
+    it("explains every level in a legend beside the first section", async () => {
       const user = userEvent.setup();
       render(<Library />);
       await user.click(screen.getByRole("button", { name: /what do the fit icons mean/i }));
-
       const legend = screen.getByRole("dialog");
       for (const label of [
         "Perfect fit",
@@ -486,39 +610,27 @@ describe("Library", () => {
         expect(legend).toHaveTextContent(label);
       }
       expect(legend.querySelectorAll(".fit-legend li")).toHaveLength(5);
-      // The bolt appears in the legend too, so its meaning is discoverable.
       expect(legend.querySelector(".model-fit-bolt")).toBeInTheDocument();
-    });
-
-    it("keeps the full wording on the spotlight card, where there is room", () => {
-      render(<Library />);
-      // The card shows whichever model the dial has selected — Gemma 4 E2B by
-      // default here, a "good" fit — and still spells its verdict out.
-      const card = document.querySelector(".model-card")!;
-      expect(card).toHaveTextContent("Gemma 4 E2B");
-      expect(card.querySelector(".badge")).toHaveTextContent("Good fit");
     });
   });
 
   describe("the quantization explainer", () => {
     beforeEach(() => {
       seed([
-        ...MODELS,
-        model({ id: "repo-q4", name: "Repo Q4", groupId: "org/repo", source: "huggingFace" }),
-        model({ id: "repo-q8", name: "Repo Q8", groupId: "org/repo", source: "huggingFace" }),
+        model({ id: "repo-q4", name: "Repo", groupId: "org/repo", source: "huggingFace" }, { status: INSTALLED }),
+        model(
+          { id: "repo-q8", name: "Repo", groupId: "org/repo", quant: "Q8_0", source: "huggingFace" },
+          { status: INSTALLED },
+        ),
       ]);
     });
 
     it("sits next to the word it explains and opens in plain language", async () => {
       const user = userEvent.setup();
       render(<Library />);
-
       const trigger = screen.getByRole("button", { name: /what is a quantization/i });
       await user.click(trigger);
-
       const pop = screen.getByRole("dialog");
-      // Beginner-facing: an analogy first, jargon decoded second — no
-      // mention of bits, weights or precision.
       expect(pop).toHaveTextContent(/saving a photo at a smaller file size/i);
       expect(pop).toHaveTextContent(/Q4 is squeezed more than Q8/i);
     });
@@ -527,7 +639,6 @@ describe("Library", () => {
       const user = userEvent.setup();
       render(<Library />);
       const trigger = screen.getByRole("button", { name: /what is a quantization/i });
-
       await user.click(trigger);
       expect(trigger).toHaveAttribute("aria-expanded", "true");
       await user.keyboard("{Escape}");
@@ -538,7 +649,7 @@ describe("Library", () => {
 
   it("'Go to chat' on the model in use closes the More dialog onto the chat", async () => {
     const user = userEvent.setup();
-    useStore.setState({
+    seed(undefined, {
       engine: {
         type: "running",
         data: { modelId: "gemma-e4b", port: 1, diskSlow: false, autoUnloadAt: null },
@@ -547,9 +658,7 @@ describe("Library", () => {
       view: "improve",
     });
     render(<Library />);
-
-    await user.click(screen.getAllByRole("button", { name: "Go to chat" })[0]);
-
+    await user.click(within(rowFor("Gemma 4 E4B")).getByRole("button", { name: "Go to chat" }));
     expect(useStore.getState().moreDialogPage).toBeNull();
     expect(useStore.getState().view).toBe("chat");
   });
@@ -565,7 +674,6 @@ describe("Library", () => {
   it("hides 'Add your own model' until Settings turns it on, then shows it last", () => {
     const { container } = render(<Library />);
     expect(screen.queryByRole("heading", { name: "Add your own model" })).toBeNull();
-
     act(() =>
       useStore.setState({
         settings: { autoLoadOnStartup: true, customModelsEnabled: true } as unknown as Settings,
@@ -579,37 +687,30 @@ describe("Library", () => {
 describe("Use this model while another model is loading", () => {
   it("keeps the button enabled, so a load in flight can be redirected", async () => {
     const user = userEvent.setup();
-    // Two installed curated models; E4B is the one currently loading.
-    seed([
-      model(
-        { id: "gemma-e2b", name: "Gemma 4 E2B", publisher: "Google", curated: true },
-        { status: INSTALLED, fit: "perfect" },
-      ),
-      model(
-        { id: "gemma-e4b", name: "Gemma 4 E4B", publisher: "Google", curated: true },
-        { status: INSTALLED, fit: "perfect" },
-      ),
-    ]);
-    useStore.setState({
-      engine: { type: "starting", data: { modelId: "gemma-e4b", progressPercent: null } },
-      engineBusy: true,
-    });
-    // A load in flight that we resolve by hand, so clicking "Use this model"
-    // deterministically leaves the picked model's load on screen.
+    seed(
+      [
+        model(
+          { id: "gemma-e2b", name: "Gemma 4 E2B", publisher: "Google", curated: true },
+          { status: INSTALLED, fit: "perfect" },
+        ),
+        model(
+          { id: "gemma-e4b", name: "Gemma 4 E4B", publisher: "Google", curated: true },
+          { status: INSTALLED, fit: "perfect" },
+        ),
+      ],
+      {
+        engine: { type: "starting", data: { modelId: "gemma-e4b", progressPercent: null } },
+        engineBusy: true,
+      },
+    );
     startEngine.mockReturnValue(new Promise<never>(() => {}));
     render(<Library />);
 
-    // The loading model's own row shows the waking label, not a button…
-    const loadingRow = modelRows().find((r) => r.textContent?.includes("Gemma 4 E4B"))!;
+    const loadingRow = rowFor("Gemma 4 E4B");
     expect(within(loadingRow).queryByRole("button", { name: "Use this model" })).toBeNull();
-
-    // …but the other installed model stays switchable — its button is usable
-    // even though `engineBusy` is true, not disabled like it used to be.
-    const otherRow = modelRows().find((r) => r.textContent?.includes("Gemma 4 E2B"))!;
+    const otherRow = rowFor("Gemma 4 E2B");
     const use = within(otherRow).getByRole("button", { name: "Use this model" });
     expect(use).toBeEnabled();
-
-    // Clicking it really starts the other model, superseding the load.
     await user.click(use);
     expect(useStore.getState().engine).toMatchObject({
       type: "starting",

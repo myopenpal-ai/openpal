@@ -1021,7 +1021,7 @@
     "seeInLibrary": "See it in your model library →"
   },
   "library": {
-    "title": "Models",
+    "title": "My models",
     "subtitle": "Every model lives and runs entirely on your Mac. Pick whichever suits you. Switching takes a few seconds.",
     "showInFinder": "Show downloads in Finder",
     "otherModelsHeading": "All models",
@@ -1137,7 +1137,29 @@
       "hint": "Only used to suggest this model for the tasks you pick. It doesn't change how the model runs.",
       "edit": "Set use cases",
       "metaLabel": "Use cases: {{tags}}"
-    }
+    },
+    "section": {
+      "yours": "Your models",
+      "downloading": "Downloading",
+      "customs": "Customs"
+    },
+    "empty": {
+      "title": "No models yet",
+      "body": "Browse the Catalog to download an official OpenPal model.",
+      "action": "Open the Catalog"
+    },
+    "custom": {
+      "editInfo": "Edit info"
+    },
+    "capability": {
+      "vision": "Understands images",
+      "reasoning": "Reasoning",
+      "toolUse": "Can use tools",
+      "multilingual": "Multilingual",
+      "audio": "Understands audio",
+      "mtp": "Faster with MTP"
+    },
+    "contextLength": "{{value}} context"
   },
   "chatView": {
     "queued": {

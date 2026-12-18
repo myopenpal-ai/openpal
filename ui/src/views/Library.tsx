@@ -12,8 +12,8 @@ import InfoPopover from "../components/InfoPopover";
 import ProgressBar from "../components/ProgressBar";
 import {
   architectureLabel,
+  contextLengthLabel,
   estimateAnswerDuration,
-  FIT_BADGE,
   fitLabel,
   formatBytes,
   formatEta,
@@ -27,11 +27,17 @@ import {
   totalModelSizeBytes,
 } from "../lib/format";
 import {
+  groupCapabilities,
+  LIBRARY_CAPABILITY_LABEL_KEYS,
+  variantCapabilities,
+  type LibraryCapability,
+} from "../lib/capabilities";
+import { downloadingGroups, librarySections } from "../lib/library";
+import {
   buildModelList,
+  groupModels,
   modelSpeed,
-  MODEL_FILTERS,
   MODEL_SORTS,
-  onePerGroup,
   type ModelFilter,
   type ModelSort,
 } from "../lib/modelList";
@@ -39,15 +45,9 @@ import type { CloudModelInfo, FitLevel, HfFile, HfListing, ModelInfo } from "../
 import { useCaseLabelKeys } from "../lib/useCases";
 import { activeChatBackend, cloudModelsAvailable, useStore } from "../state/store";
 
-/** Marks models that can read images you attach (vision/multimodal). */
-const ImageIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-    <circle cx="8.5" cy="8.5" r="1.5" />
-    <path d="m21 15-4.5-4.5L5 21" />
-  </svg>
-);
+/** Filters that make sense inside "Your models": every row is installed
+ * already, so an "Installed" chip would always match. */
+const LIBRARY_FILTERS: readonly ModelFilter[] = ["all", "compatible"];
 
 const SearchIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -215,37 +215,56 @@ function QuantInfo() {
 export default function Library() {
   const { t } = useTranslation();
   const models = useStore((s) => s.models);
+  const downloads = useStore((s) => s.downloads);
+  const engine = useStore((s) => s.engine);
   const hardware = useStore((s) => s.report)?.hardware;
   const customModelsEnabled = useStore((s) => s.settings?.customModelsEnabled ?? false);
 
-  // A model with any bytes on disk never hides behind "needs a bigger Mac"
-  // — even a too-big fit doesn't mean unusable (e.g. a user-added local
-  // file, or a model that was "diskSlow" until they turned the disk-offload
-  // toggle back off, possibly mid-download). Only never-downloaded oversized
-  // models get collapsed away.
-  const buriedAsTooBig = (m: ModelInfo) =>
-    m.fit === "tooBig" && m.status.type === "notInstalled";
-  // `spec.curated` (crates/core/data/catalog.json) is the single source of
-  // truth for the handful of beginner-friendly picks the simple picker below
-  // shows; every other catalog entry is browsable on the Catalog page
-  // (views/Catalog.tsx).
-  // One curated stop per model group: a catalog group can list several
-  // quantizations, but the beginner picker is "one model, one choice". The
-  // recommended variant represents its group when there is one, else the
-  // group's default variant.
-  const curated = onePerGroup(models.filter((m) => m.spec.curated && !buriedAsTooBig(m)));
-  // "All models" (`ModelList` below): the curated picks above (shown there
-  // too — this list is meant to be literally comprehensive) plus every
-  // model the user brought in themselves — via Discover's Hugging Face
-  // browser, or "Add your own model" at the bottom of this page. A catalog
-  // entry is listed here once it has bytes on disk (installed or a resumable
-  // download), which is what "the models you have" means — the Catalog page
-  // (views/Catalog.tsx) is where the rest of the official set is browsed.
-  const listModels = models.filter(
-    (m) =>
-      (m.spec.curated || m.spec.source !== "catalog" || m.status.type !== "notInstalled") &&
-      !buriedAsTooBig(m),
+  // A model that is loaded or loading must stay visible even if its persisted
+  // status lags behind the engine (for example while a download is settling).
+  const activeModelId =
+    engine.type === "running" || engine.type === "starting" ? engine.data.modelId : null;
+  const sections = useMemo(
+    () => librarySections(models, downloads, activeModelId),
+    [models, downloads, activeModelId],
   );
+  const downloadGroups = useMemo(
+    () => downloadingGroups(sections.downloading, downloads),
+    [sections.downloading, downloads],
+  );
+
+  type SectionHeading =
+    | "library.section.yours"
+    | "library.section.downloading"
+    | "library.section.customs";
+  const visibleSections: Array<{
+    key: "yours" | "downloading" | "customs";
+    heading: SectionHeading;
+    models: ModelInfo[];
+    groups?: ModelInfo[][];
+  }> = [];
+  if (sections.yours.length > 0) {
+    visibleSections.push({
+      key: "yours",
+      heading: "library.section.yours",
+      models: sections.yours,
+    });
+  }
+  if (sections.downloading.length > 0) {
+    visibleSections.push({
+      key: "downloading",
+      heading: "library.section.downloading",
+      models: sections.downloading,
+      groups: downloadGroups,
+    });
+  }
+  if (sections.customs.length > 0) {
+    visibleSections.push({
+      key: "customs",
+      heading: "library.section.customs",
+      models: sections.customs,
+    });
+  }
 
   return (
     <div className="library">
@@ -255,7 +274,7 @@ export default function Library() {
             <h1>{t("library.title")}</h1>
             <p>{t("library.subtitle")}</p>
             {/* Memory and the Finder shortcut share one muted line rather
-                than stacking — two fewer lines before the picker, which is
+                than stacking — two fewer lines before the models, which is
                 what the page is actually for. */}
             <div className="library-head-meta">
               {hardware && (
@@ -276,16 +295,19 @@ export default function Library() {
 
           <UseCaseProfileStrip />
 
-          <SimpleModelPicker models={curated} />
-
-          {listModels.length > 0 && (
-            <section className="library-others">
-              <div className="library-others-head">
-                <h2>{t("library.otherModelsHeading")}</h2>
-                <FitLegend />
-              </div>
-              <ModelList models={listModels} />
-            </section>
+          {visibleSections.length === 0 ? (
+            <LibraryEmptyState />
+          ) : (
+            visibleSections.map((section, index) => (
+              <LibrarySection
+                key={section.key}
+                mode={section.key}
+                headingKey={section.heading}
+                models={section.models}
+                groups={section.groups}
+                showLegend={index === 0}
+              />
+            ))
           )}
 
           <CloudModelsSection />
@@ -294,6 +316,186 @@ export default function Library() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** No local models at all — send the user to the Catalog instead of leaving
+ * them at a dead end. */
+function LibraryEmptyState() {
+  const { t } = useTranslation();
+  const setMoreDialogPage = useStore((s) => s.setMoreDialogPage);
+  return (
+    <section className="library-empty" role="status">
+      <h2>{t("library.empty.title")}</h2>
+      <p>{t("library.empty.body")}</p>
+      <button className="btn-ghost" onClick={() => setMoreDialogPage("catalog")}>
+        {t("library.empty.action")}
+      </button>
+    </section>
+  );
+}
+
+function CapabilityChips({ capabilities }: { capabilities: LibraryCapability[] }) {
+  const { t } = useTranslation();
+  if (capabilities.length === 0) return null;
+  return (
+    <div className="model-row-capabilities">
+      {capabilities.map((capability) => (
+        <span
+          key={capability}
+          className={`badge model-capability-chip${
+            capability === "vision" ? " badge-accent" : " badge-neutral"
+          }`}
+        >
+          {t(LIBRARY_CAPABILITY_LABEL_KEYS[capability])}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+interface LibrarySectionProps {
+  mode: "yours" | "downloading" | "customs";
+  headingKey:
+    | "library.section.yours"
+    | "library.section.downloading"
+    | "library.section.customs";
+  models: ModelInfo[];
+  groups?: ModelInfo[][];
+  showLegend: boolean;
+}
+
+/**
+ * One of the page's three lists. Search/filter/sort state is per section:
+ * "Your models" and "Customs" are independent lists, and the Downloading
+ * group has no navigation tools at all. The toolbar only appears once there
+ * are enough groups to need it.
+ */
+function LibrarySection({
+  mode,
+  headingKey,
+  models,
+  groups: fixedGroups,
+  showLegend,
+}: LibrarySectionProps) {
+  const { t } = useTranslation();
+  const headingId = useId();
+  const hardware = useStore((s) => s.report)?.hardware ?? null;
+  const engine = useStore((s) => s.engine);
+  const runningModelId = engine.type === "running" ? engine.data.modelId : null;
+
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ModelFilter>("all");
+  const [sort, setSort] = useState<ModelSort>("recommended");
+
+  const baseGroups = useMemo(
+    () => fixedGroups ?? groupModels(models),
+    [fixedGroups, models],
+  );
+  const groups = useMemo(() => {
+    if (mode === "downloading") return baseGroups;
+    return buildModelList(
+      models,
+      query,
+      mode === "yours" ? filter : "all",
+      sort,
+      { hardware, runningModelId },
+    );
+  }, [mode, baseGroups, models, query, filter, sort, hardware, runningModelId]);
+
+  const shown = groups.reduce((n, group) => n + group.length, 0);
+  const filtered = query.trim() !== "" || (mode === "yours" && filter !== "all");
+  const showToolbar = mode !== "downloading" && baseGroups.length > 4;
+
+  const reset = () => {
+    setQuery("");
+    setFilter("all");
+  };
+
+  return (
+    <section className="library-section" aria-labelledby={headingId}>
+      <div className="library-others-head">
+        <h2 id={headingId}>{t(headingKey)}</h2>
+        {showLegend && <FitLegend />}
+      </div>
+
+      {showToolbar && (
+        <div className="model-list-toolbar">
+          <div className="model-search">
+            <SearchIcon />
+            {/* Deliberately type="text", not type="search": nothing in this
+                app styles `input[type="search"]`. */}
+            <input
+              type="text"
+              className="model-search-input"
+              aria-label={t("library.list.searchAriaLabel")}
+              placeholder={t("library.list.searchPlaceholder")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          {mode === "yours" && (
+            <div
+              className="model-filters"
+              role="group"
+              aria-label={t("library.list.filtersAriaLabel")}
+            >
+              {LIBRARY_FILTERS.map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`model-filter-chip${filter === f ? " is-active" : ""}`}
+                  aria-pressed={filter === f}
+                  onClick={() => setFilter(f)}
+                >
+                  {t(`library.list.filter.${f}`)}
+                </button>
+              ))}
+            </div>
+          )}
+          <select
+            className="settings-select model-sort"
+            aria-label={t("library.list.sortLabel")}
+            value={sort}
+            onChange={(e) => setSort(e.target.value as ModelSort)}
+          >
+            {MODEL_SORTS.map((s) => (
+              <option key={s} value={s}>
+                {t(`library.list.sort.${s}`)}
+              </option>
+            ))}
+          </select>
+          {shown > 0 && (
+            <p className="model-list-count">{t("library.list.count", { count: shown })}</p>
+          )}
+        </div>
+      )}
+
+      {groups.length === 0 ? (
+        <div className="model-list-empty" role="status">
+          <p>{t("library.list.emptyFiltered")}</p>
+          {filtered && (
+            <button className="btn-quiet" onClick={reset}>
+              {t("library.list.resetFilters")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <ul className="model-list">
+          {groups.map((group) =>
+            group.length === 1 ? (
+              <ModelRow key={group[0].spec.id} model={group[0]} />
+            ) : (
+              <ModelGroupRow
+                key={group[0].spec.id}
+                models={group}
+                defaultOpen={mode === "downloading"}
+              />
+            ),
+          )}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -554,151 +756,6 @@ function AddYourOwnModel() {
 }
 
 /**
- * The default, beginner-friendly way to pick a model, sized to how many of
- * the curated picks fit this Mac: none gets an explanatory message, one is
- * just that one card, and two or more get a segmented dial from "fast &
- * lightweight" to "smart & heavy" (ordered by `qualityScore`) above the
- * currently-selected card. The actual download/use/delete affordances are
- * always the existing `ModelCard`.
- */
-function SimpleModelPicker({ models }: { models: ModelInfo[] }) {
-  const { t } = useTranslation();
-  const ordered = useMemo(
-    () => [...models].sort((a, b) => a.spec.qualityScore - b.spec.qualityScore),
-    [models],
-  );
-
-  if (ordered.length === 0) {
-    return <p className="model-picker-empty">{t("library.pickerEmpty")}</p>;
-  }
-
-  if (ordered.length === 1) {
-    return (
-      <div className="model-grid model-grid-single">
-        <ModelCard model={ordered[0]} />
-      </div>
-    );
-  }
-
-  return <ModelDial ordered={ordered} />;
-}
-
-/**
- * The curated picker: a segmented stepper (one labelled stop per curated
- * model, fast/light on the left) above the selected model's card.
- *
- * Replaces a bare `<input type="range">`, which was the wrong control for
- * three or four discrete, nameable options — and which rendered as stock
- * browser chrome, since nothing in this app styles a range input beyond
- * `accent-color`. The card below re-renders on every change; that's pure
- * arithmetic (`estimateTokensPerSec`), so it stays instant.
- *
- * ARIA follows the app's existing radiogroup — SettingsSheet's voice picker —
- * except that focus roves (only the selected stop is tabbable) rather than
- * every stop being a tab stop, which is what the WAI-ARIA radiogroup pattern
- * actually calls for. Each stop's accessible name is the model name, which is
- * what the old input's `aria-valuetext` existed to provide.
- */
-function ModelDial({ ordered }: { ordered: ModelInfo[] }) {
-  const { t } = useTranslation();
-  const railRef = useRef<HTMLDivElement>(null);
-  const defaultId = useMemo(() => {
-    const recommended = ordered.find((m) => m.isRecommended);
-    if (recommended) return recommended.spec.id;
-    return ordered[Math.floor((ordered.length - 1) / 2)]?.spec.id ?? null;
-  }, [ordered]);
-
-  const [selectedId, setSelectedId] = useState(defaultId);
-  // Covers both "the selection disappeared" (deleted, or the catalog/fit
-  // list changed) and the initial mount racing `ordered` still being empty
-  // (models haven't loaded yet, so `defaultId` started out null) — either
-  // way, fall back to the current default pick rather than getting stuck.
-  useEffect(() => {
-    if (!ordered.some((m) => m.spec.id === selectedId)) {
-      setSelectedId(defaultId);
-    }
-  }, [ordered, selectedId, defaultId]);
-
-  const index = Math.max(
-    0,
-    ordered.findIndex((m) => m.spec.id === selectedId),
-  );
-  const selected = ordered[index];
-
-  /** Moves the selection and takes focus with it — with a roving tabindex the
-   * newly-selected stop is the only tabbable one, so focus has to follow or
-   * it would land back on the document. */
-  const moveTo = (next: number) => {
-    const clamped = Math.max(0, Math.min(ordered.length - 1, next));
-    setSelectedId(ordered[clamped].spec.id);
-    railRef.current
-      ?.querySelectorAll<HTMLButtonElement>(".model-dial-stop")
-      [clamped]?.focus();
-  };
-
-  // On the stops rather than the rail: with a roving tabindex the stops are
-  // what hold focus, so that's where the keys actually land — and a
-  // `radiogroup` that isn't itself focusable has no business owning a key
-  // handler.
-  const onStopKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, at: number) => {
-    const keys: Record<string, number> = {
-      ArrowLeft: at - 1,
-      ArrowUp: at - 1,
-      ArrowRight: at + 1,
-      ArrowDown: at + 1,
-      Home: 0,
-      End: ordered.length - 1,
-    };
-    const next = keys[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    moveTo(next);
-  };
-
-  return (
-    <div className="model-picker-simple">
-      <div className="model-dial">
-        <div
-          ref={railRef}
-          className="model-dial-rail"
-          role="radiogroup"
-          aria-label={t("library.sliderAriaLabel")}
-        >
-          {ordered.map((m, i) => {
-            const isSelected = i === index;
-            return (
-              <button
-                key={m.spec.id}
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                tabIndex={isSelected ? 0 : -1}
-                className={`model-dial-stop${isSelected ? " is-selected" : ""}`}
-                onClick={() => setSelectedId(m.spec.id)}
-                onKeyDown={(e) => onStopKeyDown(e, i)}
-              >
-                <span className="model-dial-stop-name">{m.spec.name}</span>
-                <span className="model-dial-stop-size">
-                  {formatBytes(totalModelSizeBytes(m.spec))}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="model-dial-captions" aria-hidden="true">
-          <span>{t("library.fastLightweight")}</span>
-          <span>{t("library.smartHeavy")}</span>
-        </div>
-      </div>
-
-      <div className="model-grid model-grid-single model-grid-wide">
-        <ModelCard key={selected.spec.id} model={selected} />
-      </div>
-    </div>
-  );
-}
-
-/**
  * All the state and derived values a model's card/row needs. Purely derived
  * plus the store actions — the confirm dialogs' open/closed state lives in
  * `useModelActions` below, with the components that render their triggers,
@@ -852,311 +909,6 @@ function useModelActions(model: ModelInfo) {
   };
 }
 
-/**
- * The spotlight card's download/use/delete row. Same actions as a list row's,
- * laid out for a card that has room for two buttons side by side instead of a
- * button and an overflow menu.
- */
-function ModelActionFooter({ actions }: { actions: ReturnType<typeof useModelActions> }) {
-  const { t } = useTranslation();
-  const { st, dialogs, download, askDelete, removeLabel, removeAriaLabel } = actions;
-  const { spec } = st;
-
-  const removeButton = (
-    <button
-      className="btn-quiet btn-danger-quiet"
-      aria-label={removeAriaLabel}
-      onClick={askDelete}
-    >
-      {removeLabel}
-    </button>
-  );
-
-  return (
-    <>
-      {st.error && (
-        <p className="model-error" role="alert">
-          {st.error}
-        </p>
-      )}
-      <div className="model-actions">
-        {st.progress ? (
-          <>
-            <ProgressBar
-              className="model-progress"
-              barClassName="model-progress-bar"
-              value={
-                st.progress.totalBytes > 0
-                  ? st.progress.receivedBytes / st.progress.totalBytes
-                  : 0
-              }
-              label={t("library.downloadProgressAriaLabel", { name: spec.name })}
-            />
-            <span className="model-progress-text">
-              {t("library.downloadProgressOf", {
-                received: formatBytes(st.progress.receivedBytes),
-                total: formatBytes(st.progress.totalBytes || totalModelSizeBytes(spec)),
-              })}
-              {st.progress.bytesPerSec > 0 && <> · {formatSpeed(st.progress.bytesPerSec)}</>}
-              {st.progress.etaSeconds > 0 && <> · {formatEta(st.progress.etaSeconds)}</>}
-            </span>
-            <button
-              className="btn-quiet btn-danger-quiet"
-              aria-label={t("library.cancelDownloadAriaLabel", { name: spec.name })}
-              onClick={() => void st.cancelDownload(spec.id)}
-            >
-              {t("common.cancel")}
-            </button>
-          </>
-        ) : st.inUse ? (
-          <>
-            <span className="model-inuse">{t("library.inUse")}</span>
-            <button className="btn-quiet" onClick={st.goToChat}>
-              {t("library.goToChat")}
-            </button>
-          </>
-        ) : st.waking ? (
-          <span className="model-inuse">
-            {st.fit === "diskSlow" ? t("library.wakingSlow") : t("library.waking")}
-          </span>
-        ) : st.localFileMissing ? (
-          <>
-            <span className="model-progress-text">{t("library.fileMissing")}</span>
-            {removeButton}
-          </>
-        ) : st.installed ? (
-          <>
-            <button
-              className="btn-ghost"
-              // Never disabled by a load in flight: another model's card must
-              // stay switchable, because picking it mid-load is how a long
-              // load gets redirected — `useModel` supersedes it (engineOpSeq).
-              onClick={() => void st.useModel(spec.id)}
-            >
-              {t("library.useThisModel")}
-            </button>
-            {removeButton}
-          </>
-        ) : (
-          <>
-            <button className="btn-ghost" disabled={st.fit === "tooBig"} onClick={download}>
-              {st.partial
-                ? t("library.resumeDownload")
-                : t("library.downloadSize", { size: formatBytes(totalModelSizeBytes(spec)) })}
-            </button>
-            {st.partial && removeButton}
-          </>
-        )}
-      </div>
-      {dialogs}
-    </>
-  );
-}
-
-function ModelCard({ model }: { model: ModelInfo }) {
-  const { t } = useTranslation();
-  const { spec, why, isRecommended } = model;
-  const actions = useModelActions(model);
-  const { st } = actions;
-  // The quant/size trade recommendation v2 made for its primary pick, in the
-  // user's words rather than "Q4_K_M" (ticket #192's plain-language rule).
-  // Only the recommended card shows it — a card the dial happens to have
-  // selected is not the recommendation.
-  const primaryTrade = useStore((s) => s.report?.recommendation?.primaryTrade);
-
-  return (
-    <article
-      className={`model-card${isRecommended ? " model-card-recommended" : ""}${
-        st.fit === "tooBig" ? " model-card-dim" : ""
-      }`}
-    >
-      {isRecommended && <span className="model-flag">{t("library.recommendedFlag")}</span>}
-      {st.isCustom && <span className="model-flag model-flag-you">{t("library.customFlag")}</span>}
-      <div className="model-card-head">
-        <h2>{spec.name}</h2>
-        <div className="model-card-head-actions">
-          <FavoriteButton modelId={spec.id} name={spec.name} favorite={model.favorite} />
-          <span className={`badge ${FIT_BADGE[st.fit]}`}>{fitLabel(st.fit)}</span>
-        </div>
-      </div>
-      <p className="model-meta">
-        {t("library.modelMeta", {
-          publisher: spec.publisher,
-          params: paramsWithActiveLabel(spec),
-          size: formatBytes(totalModelSizeBytes(spec)),
-        })}
-      </p>
-      <p className="model-desc">{spec.description}</p>
-      <div className="model-chips">
-        {st.isStartupDefault && (
-          <span className="badge badge-accent" title={t("library.defaultAtStartupTitle")}>
-            {t("library.defaultAtStartup")}
-          </span>
-        )}
-        {spec.vision && (
-          <span className="badge badge-accent" title={t("library.readsImagesTitle")}>
-            <ImageIcon />
-            {t("library.readsImages")}
-          </span>
-        )}
-        {spec.strengths.map((s) => (
-          <span key={s} className="badge badge-neutral">
-            {s}
-          </span>
-        ))}
-      </div>
-      <p className="model-why">{why}</p>
-      {isRecommended && primaryTrade && (
-        <p className="model-quant-why">
-          {t("catalog.recommendation.quantWhy", {
-            quant: t(
-              primaryTrade.lighterThanDefault
-                ? "catalog.recommendation.lighterVersion"
-                : "catalog.recommendation.fullVersion",
-            ),
-          })}
-        </p>
-      )}
-      {st.speed > 0 && (
-        <p className="model-speed">
-          {t("library.speedEstimateLabel", { chip: st.hardware?.chip })}{" "}
-          <strong>{formatTokensPerSec(st.speed)}</strong>
-          {st.longAnswerDuration && (
-            <> · {t("library.speedLongAnswer", { duration: st.longAnswerDuration })}</>
-          )}
-        </p>
-      )}
-
-      <footer>
-        <ModelActionFooter actions={actions} />
-      </footer>
-    </article>
-  );
-}
-
-/* ------------------------------ All models ------------------------------ */
-
-/**
- * "All models" — literally all of them: the curated picks shown above in the
- * friendly picker too (so this list stays a genuine, complete reference),
- * plus every model the user brought in themselves.
- *
- * One compact two-line row per model rather than a table. The table this
- * replaces carried thirteen `white-space: nowrap` columns inside a content
- * column that is 746px wide in the default window and 546px at its minimum,
- * so it always overflowed sideways and hid half of itself — including the
- * action buttons. Everything those columns held is still here: the
- * structural detail (author, parameters, architecture, quantization, release,
- * license) moved to a muted second line, and the verbose tokens-per-second
- * prose became a coloured dot plus a compact rate, with the full sentence
- * kept for screen readers and as a tooltip.
- */
-function ModelList({ models }: { models: ModelInfo[] }) {
-  const { t } = useTranslation();
-  const hardware = useStore((s) => s.report)?.hardware ?? null;
-  const engine = useStore((s) => s.engine);
-  const runningModelId = engine.type === "running" ? engine.data.modelId : null;
-
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ModelFilter>("all");
-  const [sort, setSort] = useState<ModelSort>("recommended");
-
-  const groups = useMemo(
-    () => buildModelList(models, query, filter, sort, { hardware, runningModelId }),
-    [models, query, filter, sort, hardware, runningModelId],
-  );
-  const shown = groups.reduce((n, g) => n + g.length, 0);
-  const filtered = query.trim() !== "" || filter !== "all";
-
-  // The toolbar earns its space only once there's something to navigate. On a
-  // default install this list is the four curated picks, where a search box
-  // and a sort menu are pure noise — exactly the kind of default-path
-  // complexity ARCHITECTURE.md's beginner-first rule exists to prevent.
-  const showToolbar = models.length > 8 || models.some((m) => m.spec.source !== "catalog");
-
-  const reset = () => {
-    setQuery("");
-    setFilter("all");
-  };
-
-  return (
-    <>
-      {showToolbar && (
-        <div className="model-list-toolbar">
-          <div className="model-search">
-            <SearchIcon />
-            {/* Deliberately type="text", not type="search": nothing in this
-                app styles `input[type="search"]`, so it would ignore the
-                global input rules and render the engine's own searchfield
-                chrome inside this pill. Both existing search fields in the
-                app do the same. */}
-            <input
-              type="text"
-              className="model-search-input"
-              aria-label={t("library.list.searchAriaLabel")}
-              placeholder={t("library.list.searchPlaceholder")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <div className="model-filters" role="group" aria-label={t("library.list.filtersAriaLabel")}>
-            {MODEL_FILTERS.map((f) => (
-              <button
-                key={f}
-                type="button"
-                className={`model-filter-chip${filter === f ? " is-active" : ""}`}
-                aria-pressed={filter === f}
-                onClick={() => setFilter(f)}
-              >
-                {t(`library.list.filter.${f}`)}
-              </button>
-            ))}
-          </div>
-          <select
-            className="settings-select model-sort"
-            aria-label={t("library.list.sortLabel")}
-            value={sort}
-            onChange={(e) => setSort(e.target.value as ModelSort)}
-          >
-            {MODEL_SORTS.map((s) => (
-              <option key={s} value={s}>
-                {t(`library.list.sort.${s}`)}
-              </option>
-            ))}
-          </select>
-          {shown > 0 && (
-            // Plain text, not a live region: the search filters on every
-            // keystroke, so announcing a running tally would talk over the
-            // character echo. The empty state below is the one that announces.
-            <p className="model-list-count">{t("library.list.count", { count: shown })}</p>
-          )}
-        </div>
-      )}
-
-      {groups.length === 0 ? (
-        <div className="model-list-empty" role="status">
-          <p>{t("library.list.emptyFiltered")}</p>
-          {filtered && (
-            <button className="btn-quiet" onClick={reset}>
-              {t("library.list.resetFilters")}
-            </button>
-          )}
-        </div>
-      ) : (
-        <ul className="model-list">
-          {groups.map((group) =>
-            group.length === 1 ? (
-              <ModelRow key={group[0].spec.id} model={group[0]} />
-            ) : (
-              <ModelGroupRow key={group[0].spec.id} models={group} />
-            ),
-          )}
-        </ul>
-      )}
-    </>
-  );
-}
-
 /** Non-animated speed dots. `.pill-dot-warm` pulses in chat, where it means
  * "working"; on a static list that would just be a distraction, so
  * `library.css` stops the animation inside a row. */
@@ -1181,6 +933,7 @@ function rowTags(
   st: ModelState,
   model: ModelInfo,
   tFull: ReturnType<typeof useTranslation>["t"],
+  inUse = st.inUse,
 ): { badge: string | null; meta: string[] } {
   // Cast once, here, to a plain, cheap function type — every call below
   // passes a literal key and nothing i18next-specific, so nothing real is
@@ -1208,7 +961,7 @@ function rowTags(
       }),
     );
   }
-  return { badge: st.inUse ? t("library.inUse") : null, meta };
+  return { badge: inUse ? t("library.inUse") : null, meta };
 }
 
 /**
@@ -1225,7 +978,12 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
   const { st, dialogs, download, askDelete, removeLabel, removeAriaLabel } =
     useModelActions(model);
   const { spec } = st;
-  const tags = asQuant ? { badge: null, meta: [] } : rowTags(st, model, t);
+  const tags = rowTags(st, model, t);
+  const context = t("library.contextLength", {
+    value: contextLengthLabel(spec.contextMax),
+  });
+  const capabilities =
+    st.installed || st.inUse ? variantCapabilities(spec) : [];
 
   const size = formatBytes(totalModelSizeBytes(spec));
 
@@ -1293,7 +1051,7 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
     });
   } else if (st.localFileMissing) {
     // Its only action is already the primary button.
-  } else if ((st.installed && !st.inUse && !st.waking) || st.partial) {
+  } else if ((st.installed && !st.waking) || st.partial) {
     menuItems.push({
       label: removeLabel,
       ariaLabel: removeAriaLabel,
@@ -1303,13 +1061,8 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
   }
   // User-declared task tags only exist on custom models ("I use this one for
   // writing") — catalog entries carry curated task scores and the backend
-  // rejects tag writes for them.
-  if (st.isCustom && st.installed) {
-    menuItems.push({
-      label: t("library.useCaseTags.edit"),
-      onClick: () => setEditingTags(true),
-    });
-  }
+  // rejects tag writes for them. The editor is opened by the visible
+  // "Edit info" action below; #195 expands that same dialog.
 
   // One line of secondary text, whichever matters most right now. A failed
   // download's message outlives the progress entry (it is cleared only by the
@@ -1332,6 +1085,17 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
         {st.progress.etaSeconds > 0 && <> · {formatEta(st.progress.etaSeconds)}</>}
       </p>
     );
+  } else if (st.partial && model.status.type === "partiallyDownloaded") {
+    // A resumable download with no live progress entry: keep showing how
+    // much is already on disk, while retaining the Resume action.
+    meta = (
+      <p className="model-row-meta">
+        {t("library.downloadProgressOf", {
+          received: formatBytes(model.status.data.receivedBytes),
+          total: formatBytes(totalModelSizeBytes(spec)),
+        })}
+      </p>
+    );
   } else if (st.localFileMissing) {
     meta = <p className="model-row-meta">{t("library.fileMissing")}</p>;
   } else {
@@ -1339,13 +1103,14 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
     // sub-row leaves it out: its parent row already carries the shared
     // identity, and the quantization itself is the sub-row's own name.
     const specParts = asQuant
-      ? []
+      ? [context]
       : [
           ...tags.meta,
           spec.publisher,
           paramsWithActiveLabel(spec),
           architectureLabel(spec),
           spec.quant,
+          context,
           releaseDateLabel(spec.releaseDate),
           spec.license,
         ].filter(Boolean);
@@ -1377,12 +1142,6 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
         {tags.badge && (
           <span className="badge badge-accent model-row-flag">{tags.badge}</span>
         )}
-        {spec.vision && !asQuant && (
-          <span className="model-row-icon" title={t("library.readsImagesTitle")}>
-            <ImageIcon />
-            <span className="sr-only">{t("library.readsImages")}</span>
-          </span>
-        )}
       </div>
       <div className="model-row-fit">
         <FitIndicator fit={st.fit} />
@@ -1404,11 +1163,23 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
           </>
         )}
       </div>
-      <div className="model-row-action">{primary}</div>
+      <div className="model-row-action">
+        {st.isCustom && st.installed && (
+          <button
+            type="button"
+            className="btn-quiet model-row-edit"
+            onClick={() => setEditingTags(true)}
+          >
+            {t("library.custom.editInfo")}
+          </button>
+        )}
+        {primary}
+      </div>
       <div className="model-row-menu-slot">
         <ModelRowMenu name={spec.name} items={menuItems} />
       </div>
       {meta}
+      {capabilities.length > 0 && <CapabilityChips capabilities={capabilities} />}
       {st.progress && (
         <ProgressBar
           className="model-row-progress"
@@ -1452,7 +1223,13 @@ function ModelRow({ model, asQuant = false }: { model: ModelInfo; asQuant?: bool
  * are independent models with independent install states). Collapsed
  * sub-rows aren't mounted at all.
  */
-function ModelGroupRow({ models }: { models: ModelInfo[] }) {
+function ModelGroupRow({
+  models,
+  defaultOpen = false,
+}: {
+  models: ModelInfo[];
+  defaultOpen?: boolean;
+}) {
   const { t } = useTranslation();
   const primary = models[0];
   const downloads = useStore((s) => s.downloads);
@@ -1460,22 +1237,28 @@ function ModelGroupRow({ models }: { models: ModelInfo[] }) {
   const st = useModelState(primary);
   const panelId = useId();
 
-  const runningId = engine.type === "running" ? engine.data.modelId : null;
-  // Never hide a quantization that's actually doing something. Knowable from
-  // the models themselves, so the parent decides without mounting children.
+  const runningId =
+    engine.type === "running" || engine.type === "starting" ? engine.data.modelId : null;
+  const runningModelId = engine.type === "running" ? engine.data.modelId : null;
+  // A running/loading or actively-downloading variant must never be hidden
+  // inside a collapsed group. Installed-only groups start collapsed; the
+  // Downloading section opens its groups so progress is visible immediately.
+  const inUse = runningModelId !== null && models.some((m) => m.spec.id === runningModelId);
   const live = models.some(
-    (m) =>
-      m.status.type !== "notInstalled" || m.spec.id === runningId || Boolean(downloads[m.spec.id]),
+    (m) => m.spec.id === runningId || Object.prototype.hasOwnProperty.call(downloads, m.spec.id),
   );
-  const [open, setOpen] = useState(live);
-  // Expand if a quantization becomes live later (a download starts, one
-  // finishes). Deliberately one-way: it never collapses a group the user
-  // opened.
+  const [open, setOpen] = useState(defaultOpen || live);
   useEffect(() => {
-    if (live) setOpen(true);
-  }, [live]);
+    if (defaultOpen || live) setOpen(true);
+  }, [defaultOpen, live]);
 
-  const tags = rowTags(st, primary, t);
+  const tags = rowTags(st, primary, t, inUse);
+  const context = t("library.contextLength", {
+    value: contextLengthLabel(primary.spec.contextMax),
+  });
+  const capabilities = models.some((m) => m.status.type === "installed")
+    ? groupCapabilities(primary.spec)
+    : [];
 
   return (
     <li className="model-row model-row-group">
@@ -1490,12 +1273,6 @@ function ModelGroupRow({ models }: { models: ModelInfo[] }) {
         <span className="model-row-name-text">{primary.spec.name}</span>
         {tags.badge && (
           <span className="badge badge-accent model-row-flag">{tags.badge}</span>
-        )}
-        {primary.spec.vision && (
-          <span className="model-row-icon" title={t("library.readsImagesTitle")}>
-            <ImageIcon />
-            <span className="sr-only">{t("library.readsImages")}</span>
-          </span>
         )}
       </div>
       <div className="model-row-summary">
@@ -1524,12 +1301,15 @@ function ModelGroupRow({ models }: { models: ModelInfo[] }) {
           primary.spec.publisher,
           paramsWithActiveLabel(primary.spec),
           architectureLabel(primary.spec),
+          primary.spec.quant,
+          context,
           releaseDateLabel(primary.spec.releaseDate),
           primary.spec.license,
         ]
           .filter(Boolean)
           .join(" · ")}
       </p>
+      {capabilities.length > 0 && <CapabilityChips capabilities={capabilities} />}
       {open && (
         <ul className="model-row-quants" id={panelId}>
           {models.map((m) => (
