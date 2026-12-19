@@ -441,12 +441,20 @@ test("Settings' 'Add your own models' switch puts the add form at the bottom of 
 });
 
 test("Browse's Save for later and Download open the metadata editor", async ({ page }) => {
-  const gguf = { totalParams: 1_000_000_000, architecture: "llama", contextLength: 4096 };
+  const gguf = {
+    totalParams: 1_000_000_000,
+    architecture: "llama",
+    contextLength: 4096,
+    totalFileSize: 1_000_000_000,
+  };
   const summary = {
     repoId: "org/tiny-GGUF",
     author: "org",
     pipelineTag: "text-generation",
     libraryName: "gguf",
+    quants: ["Q4_K_M"],
+    vision: false,
+    moe: false,
     downloads: 10,
     likes: 1,
     license: "mit",
@@ -486,7 +494,7 @@ test("Browse's Save for later and Download open the metadata editor", async ({ p
   });
   const dialog = await openFromMoreMenu(page, "Browse");
 
-  await dialog.getByRole("button", { name: /tiny-GGUF/ }).first().click();
+  await dialog.getByRole("option", { name: /tiny-GGUF/ }).first().click();
   await dialog.getByRole("button", { name: "Download" }).click();
 
   await expect(page.getByRole("dialog", { name: "Tell OpenPal about this model" })).toBeVisible();

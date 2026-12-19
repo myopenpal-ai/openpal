@@ -432,7 +432,7 @@ fn group_gguf_files(raw: Vec<RawGguf>) -> (Vec<HfFile>, bool) {
                     .push((index, f));
             }
             None => singles.push(HfFile {
-                quant: quant_from_file_name(file_name(&f.path)),
+                quant: quant_from_path(&f.path),
                 size_bytes: f.size_bytes,
                 sha256: f.sha256,
                 path: f.path,
@@ -464,7 +464,7 @@ fn group_gguf_files(raw: Vec<RawGguf>) -> (Vec<HfFile>, bool) {
             })
             .collect();
         files.push(HfFile {
-            quant: quant_from_file_name(file_name(&first.path)),
+            quant: quant_from_path(&first.path),
             size_bytes: first.size_bytes,
             sha256: first.sha256,
             path: first.path,
@@ -472,6 +472,25 @@ fn group_gguf_files(raw: Vec<RawGguf>) -> (Vec<HfFile>, bool) {
         });
     }
     (files, saw_split)
+}
+
+/// Quantization label from a repo-relative GGUF path: prefer the file name,
+/// then walk parent directories (some repos organize files as
+/// `Q4_K_M/model-00001-of-00002.gguf`). Falls back to "GGUF".
+fn quant_from_path(path: &str) -> String {
+    let direct = quant_from_file_name(file_name(path));
+    if direct != "GGUF" {
+        return direct;
+    }
+    if let Some((dir, _)) = path.rsplit_once('/') {
+        for segment in dir.rsplit('/') {
+            let quant = quant_from_file_name(&format!("{segment}.gguf"));
+            if quant != "GGUF" {
+                return quant;
+            }
+        }
+    }
+    "GGUF".to_string()
 }
 
 /// Best-effort quantization label from a GGUF file name ("Q4_K_M", "IQ4_XS",
@@ -578,6 +597,10 @@ const SEARCH_EXPAND_FIELDS: &[&str] = &[
     "pipeline_tag",
     "library_name",
     "gguf",
+    // File names, not sizes: lets the parser derive the repo's complete
+    // quantization set without a second tree-API request per result. The
+    // command layer never ships this raw list to the UI.
+    "siblings",
 ];
 
 const SEARCH_PAGE_LIMIT: &str = "30";
@@ -617,6 +640,14 @@ fn build_search_url(query: &HfSearchQuery) -> reqwest::Url {
             .filter(|s| !s.is_empty())
         {
             qp.append_pair("pipeline_tag", p);
+        }
+        if let Some(license) = query
+            .license
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            qp.append_pair("filter", &format!("license:{license}"));
         }
         if let Some(c) = query.cursor.as_deref().filter(|c| !c.is_empty()) {
             qp.append_pair("cursor", c);
@@ -659,6 +690,8 @@ struct RawGgufMeta {
     architecture: Option<String>,
     #[serde(default)]
     context_length: Option<u64>,
+    #[serde(default, rename = "totalFileSize")]
+    total_file_size: Option<u64>,
 }
 
 impl From<RawGgufMeta> for HfGgufInfo {
@@ -667,11 +700,17 @@ impl From<RawGgufMeta> for HfGgufInfo {
             total_params: raw.total,
             architecture: raw.architecture,
             context_length: raw.context_length,
+            total_file_size: raw.total_file_size,
         }
     }
 }
 
 fn parse_search_response(body: &str, next_cursor: Option<String>) -> Result<HfSearchPage> {
+    #[derive(serde::Deserialize)]
+    struct RawSibling {
+        rfilename: String,
+    }
+
     #[derive(serde::Deserialize)]
     struct RawItem {
         id: String,
@@ -697,6 +736,8 @@ fn parse_search_response(body: &str, next_cursor: Option<String>) -> Result<HfSe
         last_modified: Option<String>,
         #[serde(default)]
         gguf: Option<RawGgufMeta>,
+        #[serde(default)]
+        siblings: Vec<RawSibling>,
     }
 
     let items: Vec<RawItem> = serde_json::from_str(body).map_err(|e| {
@@ -706,20 +747,30 @@ fn parse_search_response(body: &str, next_cursor: Option<String>) -> Result<HfSe
 
     let models = items
         .into_iter()
-        .map(|it| HfModelSummary {
-            repo_id: it.id,
-            author: it.author,
-            pipeline_tag: it.pipeline_tag,
-            library_name: it.library_name,
-            downloads: it.downloads,
-            likes: it.likes,
-            license: license_from_tags(&it.tags),
-            gated: gated_from_value(&it.gated),
-            last_modified: it.last_modified,
-            gguf: it.gguf.map(Into::into),
-            // Needs `HardwareInfo`; filled in by the command layer.
-            fit: None,
-            fit_why: None,
+        .map(|it| {
+            let paths: Vec<String> = it.siblings.into_iter().map(|s| s.rfilename).collect();
+            let quants = quants_from_sibling_paths(&paths);
+            let vision = infer_vision(it.pipeline_tag.as_deref(), &it.tags);
+            let architecture = it.gguf.as_ref().and_then(|g| g.architecture.as_deref());
+            let moe = infer_moe(&it.id, &it.tags, architecture);
+            HfModelSummary {
+                repo_id: it.id,
+                author: it.author,
+                pipeline_tag: it.pipeline_tag,
+                library_name: it.library_name,
+                quants,
+                vision,
+                moe,
+                downloads: it.downloads,
+                likes: it.likes,
+                license: license_from_tags(&it.tags),
+                gated: gated_from_value(&it.gated),
+                last_modified: it.last_modified,
+                gguf: it.gguf.map(Into::into),
+                // Needs `HardwareInfo`; filled in by the command layer.
+                fit: None,
+                fit_why: None,
+            }
         })
         .collect();
 
@@ -940,6 +991,78 @@ fn gated_from_value(v: &serde_json::Value) -> bool {
 fn license_from_tags(tags: &[String]) -> Option<String> {
     tags.iter()
         .find_map(|t| t.strip_prefix("license:").map(str::to_string))
+}
+
+/// Complete quantization labels from a search result's sibling file names.
+/// Reuses the same GGUF filtering, shard grouping and quant parser as the
+/// real model-page listing, but without sizes — incomplete shard groups are
+/// dropped rather than offered as a quant the user couldn't download.
+fn quants_from_sibling_paths(paths: &[String]) -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    let raw: Vec<RawGguf> = paths
+        .iter()
+        .filter(|p| p.to_ascii_lowercase().ends_with(".gguf"))
+        .filter(|p| !file_name(p).to_ascii_lowercase().starts_with("mmproj"))
+        .map(|path| RawGguf {
+            path: path.clone(),
+            size_bytes: 0,
+            sha256: None,
+        })
+        .collect();
+    let (files, _) = group_gguf_files(raw);
+    files
+        .into_iter()
+        .map(|f| f.quant)
+        .filter(|q| q != "GGUF")
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Best-effort "can understand images" hint from Hub metadata. Not a
+/// verified capability: model cards and tags are user-maintained.
+fn infer_vision(pipeline_tag: Option<&str>, tags: &[String]) -> bool {
+    let pipeline = pipeline_tag.unwrap_or_default().to_ascii_lowercase();
+    if pipeline.starts_with("image-") || pipeline.starts_with("video-") || pipeline == "vision" {
+        return true;
+    }
+    tags.iter().any(|tag| {
+        let t = tag.to_ascii_lowercase();
+        matches!(
+            t.as_str(),
+            "vision" | "multimodal" | "image-text-to-text" | "image-to-text"
+        ) || t.starts_with("image-text-")
+    })
+}
+
+fn has_active_params_marker(s: &str) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| {
+        let t = token.to_ascii_lowercase();
+        t.len() >= 3
+            && t.starts_with('a')
+            && t.ends_with('b')
+            && t[1..t.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+    })
+}
+
+/// Best-effort MoE hint from Hub tags/architecture/name. A repo can be MoE
+/// without saying so; the UI labels this as inferred rather than verified.
+fn infer_moe(repo_id: &str, tags: &[String], architecture: Option<&str>) -> bool {
+    let arch = architecture.unwrap_or_default().to_ascii_lowercase();
+    if arch.contains("moe") {
+        return true;
+    }
+    let name = repo_id.rsplit('/').next().unwrap_or(repo_id);
+    if has_active_params_marker(name) {
+        return true;
+    }
+    tags.iter().any(|tag| {
+        let t = tag.to_ascii_lowercase();
+        t.contains("moe") || t.contains("mixture-of-experts") || t.contains("mixture_of_experts")
+    })
 }
 
 /// Parse the `next` cursor out of a `Link: <url>; rel="next", <url2>;
@@ -1454,6 +1577,7 @@ mod tests {
             search: Some("qwen".to_string()),
             author: None,
             pipeline_tag: Some("text-generation".to_string()),
+            license: None,
             sort: HfSortKey::Downloads,
             cursor: None,
         };
@@ -1479,7 +1603,60 @@ mod tests {
         assert!(!url.contains("search="));
         assert!(!url.contains("author="));
         assert!(!url.contains("pipeline_tag="));
+        assert!(!url.contains("license"));
         assert!(!url.contains("cursor="));
+    }
+
+    #[test]
+    fn search_query_url_sends_license_as_a_hub_filter() {
+        let query = HfSearchQuery {
+            license: Some("apache-2.0".to_string()),
+            ..HfSearchQuery::default()
+        };
+        let url = build_search_url(&query).to_string();
+        assert!(url.contains("filter=gguf"));
+        assert!(url.contains("filter=license%3Aapache-2.0"));
+    }
+
+    #[test]
+    fn parse_search_response_derives_quants_from_complete_sibling_groups() {
+        let body = r#"[
+            {
+                "id": "unsloth/Qwen4-35B-A3B-GGUF",
+                "tags": ["gguf", "license:apache-2.0", "moe", "image-text-to-text"],
+                "gated": false,
+                "gguf": { "total": 56376690560, "architecture": "qwen4exp", "totalFileSize": 112810988000 },
+                "siblings": [
+                    { "rfilename": "Q4_K_M/model-00001-of-00002.gguf" },
+                    { "rfilename": "Q4_K_M/model-00002-of-00002.gguf" },
+                    { "rfilename": "Q8_0/model-Q8_0.gguf" },
+                    { "rfilename": "Q5_K_M/incomplete-00001-of-00002.gguf" },
+                    { "rfilename": "mmproj-F16.gguf" },
+                    { "rfilename": "README.md" }
+                ]
+            },
+            {
+                "id": "plain/Llama-3-8B-GGUF",
+                "tags": ["gguf"],
+                "siblings": [
+                    { "rfilename": "Llama-3-8B-Q4_K_M.gguf" },
+                    { "rfilename": "mmproj-Q4_K_M.gguf" }
+                ]
+            }
+        ]"#;
+        let page = parse_search_response(body, None).unwrap();
+        let first = &page.models[0];
+        assert_eq!(first.quants, vec!["Q4_K_M", "Q8_0"]);
+        assert!(first.vision);
+        assert!(first.moe);
+        assert_eq!(
+            first.gguf.as_ref().and_then(|g| g.total_file_size),
+            Some(112810988000)
+        );
+        let second = &page.models[1];
+        assert_eq!(second.quants, vec!["Q4_K_M"]);
+        assert!(!second.vision);
+        assert!(!second.moe);
     }
 
     // -- hub browser: search/detail response parsing (canned JSON) ----------
