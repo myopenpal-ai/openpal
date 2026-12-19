@@ -218,6 +218,7 @@ pub fn run() {
             commands::pick_local_custom_model,
             commands::open_custom_model_editor,
             commands::attach_custom_model_mmproj,
+            commands::attach_custom_model_mtp_file,
             commands::save_custom_model,
             commands::backfill_custom_model_metadata,
             commands::set_custom_model_task_tags,

@@ -49,6 +49,13 @@ export interface BenchmarkLink {
   modelVersion: string;
 }
 
+export interface ModelCompanion {
+  url: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256?: string | null;
+}
+
 export interface ModelSpec {
   id: string;
   name: string;
@@ -109,6 +116,10 @@ export interface ModelSpec {
    * (`--spec-type draft-mtp`) — a bench-verified curator decision, never
    * auto-detected from tensor names. Absent/false for everything else. */
   mtp?: boolean;
+  /** Official companion MTP/draft file downloaded alongside this variant and
+   * loaded when the engine supports external draft models. Ignored when
+   * `mtp` is already true. */
+  mtpCompanion?: ModelCompanion | null;
   /** Hand-curated 0-100 fit score per `TaskType` — how *good* this model is
    * at a task, used by the opt-in `smart-model-router` plugin's `bestModelForTag`
    * (`triage.ts`) to rank installed models. A different question from
@@ -189,8 +200,12 @@ export interface CustomModelEdit {
   capabilityTags: string[];
   taskTags: TaskType[];
   mtpModelId?: string | null;
+  /** Use the server-staged local draft file instead of an installed model. */
+  mtpUseFile?: boolean;
   vision: boolean;
 }
+
+export type MtpLinkStatus = "verified" | "warning" | "incompatible";
 
 export interface CustomModelPrefill {
   draftId: string;
@@ -200,6 +215,10 @@ export interface CustomModelPrefill {
   editable: CustomModelEdit;
   hasMmproj: boolean;
   mmprojName?: string | null;
+  hasMtpFile?: boolean;
+  mtpFileName?: string | null;
+  mtpCheck?: MtpLinkStatus | null;
+  mtpEngineSupported?: boolean;
 }
 
 /** A model offered by the cloud backend, shown in Library's "Cloud models"

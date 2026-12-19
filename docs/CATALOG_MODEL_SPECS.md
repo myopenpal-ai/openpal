@@ -109,7 +109,7 @@ The field split (see `design/CATALOG_V2.md` §2.1 for the full table):
 | --- | --- |
 | `id`, `name`, `family`, `publisher`, `description`, `strengths` | `id`, `quant`, `quantQuality` |
 | `license`, `releaseDate`, `paramsB`, `moe`, `activeParamsB`, `contextMax` | `url`, `fileName`, `sizeBytes`, `sha256`, `extraShards` |
-| `qualityScore`, `taskScores`, `taskDefaults`, `taskDefaultsThinking` | `mtp` |
+| `qualityScore`, `taskScores`, `taskDefaults`, `taskDefaultsThinking` | `mtp`, `mtpCompanion` |
 | `curated`, `hidden`, `vision`, `mmprojUrl`/`FileName`/`SizeBytes`/`Sha256` | |
 | `capabilities`, `benchmarks`, `extraArgs`, `defaultVariantId`, `variants` | |
 
@@ -133,6 +133,14 @@ The field split (see `design/CATALOG_V2.md` §2.1 for the full table):
   **required on every variant of a multi-variant group**. The tier anchors
   and heuristic caveats are recorded in `design/CATALOG_V2.md` §5; per-variant
   citations for the shipped ladders are added alongside the ladder data.
+- **MTP is per variant.** `mtp: true` means verified in-file heads usable for
+  `--spec-type draft-mtp` self-drafting. `mtpCompanion` is an optional second
+  file (`url`, `fileName`, `sizeBytes`, `sha256`) for variants whose MTP
+  support lives in a separate GGUF; it downloads as an optional asset and is
+  armed as an external CPU draft only when the engine help advertises both
+  `draft-mtp` and the draft-model/offload options. In-file heads win if both
+  are declared. Neither field is auto-detected from tensor names; both are
+  curator assertions and the engine gate remains final.
 - **`capabilities`** are display chips not already covered by structural
   flags: allowed values `reasoning`, `toolUse`, `multilingual`, `audio`
   (`vision` and `mtp` stay booleans and are composed into chips separately).

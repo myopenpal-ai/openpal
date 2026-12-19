@@ -75,6 +75,23 @@ export default function CustomModelMetadataDialog({
     }
   };
 
+  const attachMtpFile = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await api.attachCustomModelMtpFile(prefill.draftId);
+      if (next) {
+        setPrefill(next);
+        setEdit(next.editable);
+      }
+    } catch (err: unknown) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = async () => {
     if (busy) return;
     setBusy(true);
@@ -217,20 +234,54 @@ export default function CustomModelMetadataDialog({
             ))}
           </fieldset>
 
-          <label>
-            <span>{t("customMeta.mtpLink")}</span>
-            <select
-              className="settings-select"
-              value={edit.mtpModelId ?? ""}
-              disabled={busy}
-              onChange={(e) => change("mtpModelId", e.target.value || null)}
-            >
-              <option value="">{t("customMeta.mtpNone")}</option>
-              {models.map((m) => (
-                <option key={m.spec.id} value={m.spec.id}>{m.spec.name}</option>
-              ))}
-            </select>
-          </label>
+          <fieldset className="custom-meta-checks">
+            <legend>{t("customMeta.mtpLink")}</legend>
+            <label>
+              <span>{t("customMeta.mtpModel")}</span>
+              <select
+                className="settings-select"
+                value={edit.mtpUseFile ? "" : edit.mtpModelId ?? ""}
+                disabled={busy}
+                onChange={(e) =>
+                  setEdit((prev) => ({
+                    ...prev,
+                    mtpModelId: e.target.value || null,
+                    mtpUseFile: false,
+                  }))
+                }
+              >
+                <option value="">{t("customMeta.mtpNone")}</option>
+                {models.map((m) => (
+                  <option key={m.spec.id} value={m.spec.id}>{m.spec.name}</option>
+                ))}
+              </select>
+            </label>
+            <button className="btn-quiet" type="button" disabled={busy} onClick={() => void attachMtpFile()}>
+              {prefill.hasMtpFile
+                ? t("customMeta.mtpReplaceFile", { name: prefill.mtpFileName ?? "" })
+                : t("customMeta.mtpChooseFile")}
+            </button>
+            {edit.mtpUseFile && (
+              <button
+                className="btn-quiet"
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  setEdit((prev) => ({ ...prev, mtpUseFile: false, mtpModelId: null }))
+                }
+              >
+                {t("customMeta.mtpRemoveFile")}
+              </button>
+            )}
+            {(edit.mtpUseFile || edit.mtpModelId) && (
+              <>
+                <p className="settings-hint">{t("customMeta.mtp.experimental")}</p>
+                {prefill.mtpEngineSupported === false && (
+                  <p className="settings-hint">{t("customMeta.mtp.engineUnsupported")}</p>
+                )}
+              </>
+            )}
+          </fieldset>
         </div>
 
         {error && <p className="model-error" role="alert">{error}</p>}

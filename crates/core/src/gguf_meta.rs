@@ -87,6 +87,12 @@ pub enum GgufMetaError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GgufMeta {
     pub architecture: Option<String>,
+    /// Number of tokenizer entries and a stable FNV-1a hash of their exact
+    /// strings, when the GGUF carries a standard `.tokenizer.ggml.tokens`
+    /// array. Cheap to compute while the array is already being skipped, and
+    /// enough to reject a draft model with a different vocabulary.
+    pub vocab_size: Option<u64>,
+    pub vocab_fingerprint: Option<u64>,
     /// `<architecture>.context_length` from the header, when present.
     pub context_length: Option<u32>,
     pub expert_count: Option<u32>,
@@ -177,6 +183,7 @@ enum GgufValue {
     UInt(u64),
     Int(i64),
     Str(String),
+    Tokens { size: u64, fingerprint: u64 },
     Other,
 }
 
@@ -195,9 +202,43 @@ impl GgufValue {
             _ => None,
         }
     }
+
+    fn as_tokens(&self) -> Option<(u64, u64)> {
+        match *self {
+            GgufValue::Tokens { size, fingerprint } => Some((size, fingerprint)),
+            _ => None,
+        }
+    }
 }
 
-fn read_value<R: Read>(r: &mut R, type_tag: u32) -> Result<GgufValue, GgufMetaError> {
+/// Stable across builds and platforms (unlike `DefaultHasher`), so a link
+/// validated once can be checked again after a restart.
+fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn read_tokens<R: Read>(r: &mut R, len: u64) -> Result<(u64, u64), GgufMetaError> {
+    let mut hash = 0xcbf29ce484222325u64;
+    for _ in 0..len {
+        let token = read_string(r)?;
+        hash = fnv1a(hash, &(token.len() as u64).to_le_bytes());
+        hash = fnv1a(hash, token.as_bytes());
+    }
+    // Fold the count in too, so an empty array can never look like an
+    // unavailable fingerprint.
+    hash = fnv1a(hash, &len.to_le_bytes());
+    Ok((len, hash))
+}
+
+fn read_value<R: Read>(
+    r: &mut R,
+    type_tag: u32,
+    capture_tokens: bool,
+) -> Result<GgufValue, GgufMetaError> {
     use value_type::*;
     Ok(match type_tag {
         UINT8 => GgufValue::UInt(read_exact_byte(r)? as u64),
@@ -229,10 +270,15 @@ fn read_value<R: Read>(r: &mut R, type_tag: u32) -> Result<GgufValue, GgufMetaEr
                     "implausible array length {len}"
                 )));
             }
-            for _ in 0..len {
-                read_value(r, elem_type)?;
+            if capture_tokens && elem_type == STRING {
+                let (size, fingerprint) = read_tokens(r, len)?;
+                GgufValue::Tokens { size, fingerprint }
+            } else {
+                for _ in 0..len {
+                    read_value(r, elem_type, false)?;
+                }
+                GgufValue::Other
             }
-            GgufValue::Other
         }
         other => {
             return Err(GgufMetaError::Malformed(format!(
@@ -277,15 +323,23 @@ fn parse<R: Read>(r: &mut R) -> Result<GgufMeta, GgufMetaError> {
     }
 
     let mut architecture = None;
+    let mut vocab_size = None;
+    let mut vocab_fingerprint = None;
     let mut context_length = None;
     let mut expert_count = None;
     let mut expert_used_count = None;
     for _ in 0..kv_count {
         let key = read_string(r)?;
         let type_tag = read_u32(r)?;
-        let value = read_value(r, type_tag)?;
+        let capture_tokens = key.ends_with("tokenizer.ggml.tokens");
+        let value = read_value(r, type_tag, capture_tokens)?;
         if key == "general.architecture" {
             architecture = value.as_str().map(str::to_string);
+        } else if capture_tokens {
+            if let Some((size, fingerprint)) = value.as_tokens() {
+                vocab_size = Some(size);
+                vocab_fingerprint = Some(fingerprint);
+            }
         } else if key.ends_with(".context_length") {
             context_length = value.as_u64().and_then(|v| u32::try_from(v).ok());
         } else if key.ends_with(".expert_count") {
@@ -334,6 +388,8 @@ fn parse<R: Read>(r: &mut R) -> Result<GgufMeta, GgufMetaError> {
 
     Ok(GgufMeta {
         architecture,
+        vocab_size,
+        vocab_fingerprint,
         context_length,
         expert_count,
         expert_used_count,
@@ -372,6 +428,16 @@ mod tests {
         push_string(buf, value);
     }
 
+    fn push_kv_string_array(buf: &mut Vec<u8>, key: &str, values: &[&str]) {
+        push_string(buf, key);
+        buf.extend_from_slice(&value_type::ARRAY.to_le_bytes());
+        buf.extend_from_slice(&value_type::STRING.to_le_bytes());
+        buf.extend_from_slice(&(values.len() as u64).to_le_bytes());
+        for value in values {
+            push_string(buf, value);
+        }
+    }
+
     fn push_kv_u32(buf: &mut Vec<u8>, key: &str, value: u32) {
         push_string(buf, key);
         buf.extend_from_slice(&value_type::UINT32.to_le_bytes());
@@ -395,6 +461,23 @@ mod tests {
         buf.extend_from_slice(&tensor_count.to_le_bytes());
         buf.extend_from_slice(&kv_count.to_le_bytes());
         buf
+    }
+
+    #[test]
+    fn token_strings_produce_a_stable_vocab_fingerprint() {
+        let build = |tokens: &[&str]| {
+            let mut buf = header(0, 2);
+            push_kv_string(&mut buf, "general.architecture", "qwen3");
+            push_kv_string_array(&mut buf, "tokenizer.ggml.tokens", tokens);
+            parse_bytes(&buf).unwrap()
+        };
+        let a = build(&["<s>", "hello", "world"]);
+        let b = build(&["<s>", "hello", "world"]);
+        let c = build(&["<s>", "hello", "there"]);
+        assert_eq!(a.vocab_size, Some(3));
+        assert!(a.vocab_fingerprint.is_some());
+        assert_eq!(a.vocab_fingerprint, b.vocab_fingerprint);
+        assert_ne!(a.vocab_fingerprint, c.vocab_fingerprint);
     }
 
     #[test]
