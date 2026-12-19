@@ -1033,7 +1033,7 @@
   "discover": {
     "title": "Browse Hugging Face",
     "subtitle": "Search trending GGUF models on Hugging Face, right here. Open one, pick a file, and it downloads like any other model in your library.",
-    "searchPlaceholder": "Search models…",
+    "searchPlaceholder": "Search Hugging Face, or paste owner/repo",
     "searchLabel": "Search models",
     "sortLabel": "Sort by",
     "sort": {
@@ -1070,7 +1070,56 @@
     "savedForLater": "✓ Saved",
     "removeFromInterest": "Remove from list",
     "download": "Download",
-    "seeInLibrary": "See it in your model library →"
+    "seeInLibrary": "See it in your model library →",
+    "filters": "Filters",
+    "filter": {
+      "author": "Author",
+      "license": "License",
+      "size": "Size",
+      "quant": "Quantization",
+      "fit": "Fits my Mac",
+      "vision": "Understands images",
+      "moe": "Efficient MoE",
+      "repoSize": "Repo size",
+      "any": "Any",
+      "minParams": "Minimum params (B)",
+      "maxParams": "Maximum params (B)",
+      "minSize": "Minimum repo size (GB)",
+      "maxSize": "Maximum repo size (GB)",
+      "loadedHint": "Author and license search the whole Hub. Size, quant, fit, vision and MoE apply to loaded results.",
+      "noQuants": "No quantizations are listed for these loaded results.",
+      "scope": "Some filters apply to the loaded results."
+    },
+    "view": {
+      "compact": "Compact",
+      "cards": "Cards",
+      "label": "View"
+    },
+    "interest": {
+      "add": "Save for later",
+      "saved": "Saved"
+    },
+    "savedButton": "Saved ({{count}})",
+    "activeFilters": "{{count}} active filters",
+    "clearFilters": "Clear filters",
+    "emptyClientFilters": "No loaded results match these filters. Load more results or clear a filter.",
+    "loadMore": "Load more results",
+    "retry": "Try again",
+    "resultsLabel": "Models",
+    "table": {
+      "model": "Model",
+      "size": "Params · quants",
+      "fit": "Fit",
+      "updated": "Updated"
+    },
+    "visionBadge": "Images",
+    "moeBadge": "MoE",
+    "contextShort": "{{count}} context",
+    "paramsValue": "{{count}}B params",
+    "longAnswerShort": "long answer ~{{duration}}",
+    "filesErrorHeading": "Couldn't load the file list",
+    "noUsableFiles": "This repo has no complete GGUF files OpenPal can download.",
+    "gatedPanel": "This model is gated on Hugging Face, so OpenPal can't list or download its files."
   },
   "library": {
     "title": "My models",

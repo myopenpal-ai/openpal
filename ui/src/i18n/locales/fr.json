@@ -1033,7 +1033,7 @@
   "discover": {
     "title": "Parcourir Hugging Face",
     "subtitle": "Recherchez les modèles GGUF tendance sur Hugging Face, directement ici. Ouvrez-en un, choisissez un fichier, et il se télécharge comme n'importe quel autre modèle de votre bibliothèque.",
-    "searchPlaceholder": "Rechercher des modèles…",
+    "searchPlaceholder": "Rechercher sur Hugging Face, ou collez propriétaire/dépôt",
     "searchLabel": "Rechercher des modèles",
     "sortLabel": "Trier par",
     "sort": {
@@ -1070,7 +1070,56 @@
     "savedForLater": "✓ Enregistré",
     "removeFromInterest": "Retirer de la liste",
     "download": "Télécharger",
-    "seeInLibrary": "Le voir dans votre bibliothèque de modèles →"
+    "seeInLibrary": "Le voir dans votre bibliothèque de modèles →",
+    "filters": "Filtres",
+    "filter": {
+      "author": "Auteur",
+      "license": "Licence",
+      "size": "Taille",
+      "quant": "Quantification",
+      "fit": "Compatible avec mon Mac",
+      "vision": "Comprend les images",
+      "moe": "MoE efficace",
+      "repoSize": "Taille du dépôt",
+      "any": "Toutes",
+      "minParams": "Paramètres min (B)",
+      "maxParams": "Paramètres max (B)",
+      "minSize": "Taille min du dépôt (Go)",
+      "maxSize": "Taille max du dépôt (Go)",
+      "loadedHint": "Auteur et licence recherchent sur tout le Hub. Taille, quantification, compatibilité, vision et MoE s'appliquent aux résultats chargés.",
+      "noQuants": "Aucune quantification n'est indiquée pour ces résultats chargés.",
+      "scope": "Certains filtres s'appliquent aux résultats chargés."
+    },
+    "view": {
+      "compact": "Compact",
+      "cards": "Cartes",
+      "label": "Affichage"
+    },
+    "interest": {
+      "add": "Enregistrer pour plus tard",
+      "saved": "Enregistré"
+    },
+    "savedButton": "Enregistrés ({{count}})",
+    "activeFilters": "{{count}} filtres actifs",
+    "clearFilters": "Effacer les filtres",
+    "emptyClientFilters": "Aucun résultat chargé ne correspond à ces filtres. Chargez plus de résultats ou effacez un filtre.",
+    "loadMore": "Charger plus de résultats",
+    "retry": "Réessayer",
+    "resultsLabel": "Modèles",
+    "table": {
+      "model": "Modèle",
+      "size": "Paramètres · quants",
+      "fit": "Compatibilité",
+      "updated": "Mis à jour"
+    },
+    "visionBadge": "Images",
+    "moeBadge": "MoE",
+    "contextShort": "{{count}} de contexte",
+    "paramsValue": "{{count}}B de paramètres",
+    "longAnswerShort": "réponse longue ~{{duration}}",
+    "filesErrorHeading": "Impossible de charger la liste des fichiers",
+    "noUsableFiles": "Ce dépôt ne contient aucun fichier GGUF complet qu'OpenPal peut télécharger.",
+    "gatedPanel": "Ce modèle est restreint sur Hugging Face ; OpenPal ne peut ni lister ni télécharger ses fichiers."
   },
   "library": {
     "title": "Mes modèles",

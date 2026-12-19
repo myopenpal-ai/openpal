@@ -38,6 +38,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Models page now lists only installed and downloading models: Your models, Downloading, and Customs sections with capability chips, per-variant quant ladders, and an empty state pointing to the Catalog.
 - Added a persistent Hugging Face interest list and a prefilled custom-model metadata editor shared by downloads, local GGUF imports, and Customs editing.
 - Automatic MTP companion downloads and custom draft-model links
+- Refresh the Hugging Face browser with a dense table, filters, keyboard navigation, paste-a-repo opening, compact model pages, lazy READMEs, and a reachable interest panel.
 
 ## [0.2.0] - 2026-11-16
 

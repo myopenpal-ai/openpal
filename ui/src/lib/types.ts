@@ -286,6 +286,8 @@ export interface HfSearchQuery {
   author: string | null;
   /** Restrict to one pipeline tag, e.g. "text-generation". */
   pipelineTag: string | null;
+  /** Restrict to one license id, e.g. "apache-2.0" (a Hub tag filter). */
+  license: string | null;
   sort: HfSortKey;
   /** Opaque pagination cursor from a previous page's `nextCursor`; null for
    * the first page. */
@@ -299,6 +301,12 @@ export interface HfModelSummary {
   author: string | null;
   pipelineTag: string | null;
   libraryName: string | null;
+  /** Complete GGUF quantizations inferred from the repo's file names. */
+  quants: string[];
+  /** Inferred from Hub tags/pipeline, not verified model capability. */
+  vision: boolean;
+  /** Inferred from Hub tags/architecture/name, not a verified file property. */
+  moe: boolean;
   /** Downloads in the last 30 days (the hub API's own window, not all-time). */
   downloads: number | null;
   likes: number | null;
@@ -336,6 +344,8 @@ export interface HfGgufInfo {
   totalParams: number | null;
   architecture: string | null;
   contextLength: number | null;
+  /** Total bytes of all files in the repo (all quants), when reported. */
+  totalFileSize: number | null;
 }
 
 /** The model-card page for one Hugging Face repo. */

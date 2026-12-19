@@ -1,4 +1,4 @@
-/* Browse (Hugging Face hub browser) — mirrors the Library/Plugins layout. */
+/* Browse (Hugging Face hub browser) — dense console + compact model page. */
 
 .discover {
   flex: 1;
@@ -15,7 +15,7 @@
 }
 
 .discover-col {
-  max-width: 860px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 12px 36px 48px;
 }
@@ -24,44 +24,202 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  margin-bottom: 22px;
+  gap: 4px;
+  margin-bottom: 14px;
 }
 
 .discover-head h1 {
   font-family: var(--font-display);
-  font-size: 30px;
+  font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .discover-head p {
   color: var(--ink-soft);
-  max-width: 540px;
+  max-width: 680px;
+  font-size: 13.5px;
 }
+
+/* ------------------------------ Toolbar -------------------------------- */
 
 .discover-controls {
   display: flex;
-  gap: 10px;
-  margin-bottom: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
-.discover-controls input[type="text"] {
-  flex: 1;
+.discover-controls input[type="text"],
+.discover-controls select {
+  height: 34px;
 }
 
-.discover-fit-toggle {
-  display: flex;
+.discover-search {
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+
+.discover-filter-anchor {
+  position: relative;
+}
+
+.discover-filters-button,
+.discover-interest-button {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
-  color: var(--ink-soft);
   white-space: nowrap;
 }
 
-.discover-fit-toggle input[type="checkbox"] {
-  margin: 0;
+.discover-filters-button.is-open,
+.discover-interest-button.is-open {
+  border-color: var(--accent-line);
+  color: var(--ink);
 }
+
+.discover-count-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.discover-view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  background: var(--paper-raised);
+}
+
+.discover-view-toggle button {
+  border: 0;
+  background: transparent;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.discover-view-toggle button + button {
+  border-left: 1px solid var(--line-soft);
+}
+
+.discover-view-toggle button.is-active {
+  background: var(--accent-soft, var(--paper));
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.discover-active-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.discover-filter-scope {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+/* --------------------------- Filter popover ---------------------------- */
+
+.discover-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(520px, 82vw);
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop, 0 14px 40px rgba(0, 0, 0, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.discover-filter-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.discover-filter-grid > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.discover-filter-grid input,
+.discover-filter-grid select {
+  height: 32px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.discover-range {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.discover-range input {
+  min-width: 0;
+  flex: 1;
+}
+
+.discover-filter-quants {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-s);
+  padding: 8px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.discover-filter-quants legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.discover-filter-quants label,
+.discover-filter-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.discover-filter-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12.5px;
+}
+
+.discover-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ------------------------------- Status -------------------------------- */
 
 .discover-status {
   color: var(--ink-soft);
@@ -69,57 +227,172 @@
   padding: 6px 2px;
 }
 
-.discover-empty {
+.discover-empty,
+.discover-state-panel {
   border: 1px dashed var(--line);
   border-radius: var(--radius-l);
-  padding: 40px 24px;
-  text-align: center;
+  padding: 22px 20px;
   color: var(--ink-soft);
   background: var(--paper-raised);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.discover-empty {
+  align-items: center;
+  text-align: center;
+}
+
+.discover-state-panel .model-error,
+.discover-state-panel p {
+  margin: 0;
+}
+
+.discover-state-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.discover-sentinel {
+  height: 1px;
+}
+
+/* ------------------------------- Results ------------------------------- */
+
+.discover-results {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-l);
+  background: var(--paper-raised);
+  overflow: hidden;
+}
+
+.discover-results:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.discover-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.discover-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+}
+
+.discover-table th:nth-child(1) { width: 42%; }
+.discover-table th:nth-child(2) { width: 28%; }
+.discover-table th:nth-child(3) { width: 16%; }
+.discover-table th:nth-child(4) { width: 14%; }
+
+.discover-table td {
+  padding: 9px 12px;
+  vertical-align: middle;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line-soft);
+  overflow: hidden;
+}
+
+.discover-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.discover-table tbody tr {
+  cursor: pointer;
+}
+
+.discover-table tbody tr:hover td {
+  background: var(--paper);
+}
+
+.discover-table tbody tr.is-active td {
+  background: var(--accent-soft, var(--paper));
+}
+
+.discover-table tbody tr.is-active td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.discover-row-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.discover-row-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+
+.discover-row-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discover-row-date {
+  color: var(--ink-soft);
+  font-size: 12px;
 }
 
 .discover-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  padding: 12px;
 }
 
 .discover-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   background: var(--paper-raised);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-l);
-  padding: 18px 18px 16px;
-  box-shadow: var(--shadow-card);
+  padding: 12px;
   cursor: pointer;
   transition: border-color 0.15s ease;
 }
 
 .discover-card:hover,
-.discover-card:focus-visible {
+.discover-card.is-active {
   border-color: var(--accent-line);
 }
 
-.discover-card:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--focus-ring);
+.discover-card.is-active {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
 .discover-card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 6px;
 }
 
 .discover-card-head h2 {
-  flex: 1 1 auto;
   min-width: 0;
   font-family: var(--font-display);
-  font-size: 16.5px;
+  font-size: 15px;
   font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -127,40 +400,42 @@
 }
 
 .discover-card-owner {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink-soft);
-}
-
-.discover-card-fit {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-/* The grid's fit hint is a rough Q4-sized guess, not the precise per-quant
- * verdict the model page's picker shows — say so, quietly. */
-.discover-card-fit-hint {
-  font-size: 11px;
-  color: var(--ink-soft);
-  font-style: italic;
 }
 
 .discover-card-stats {
   display: flex;
-  gap: 14px;
-  font-size: 12.5px;
+  gap: 12px;
+  font-size: 12px;
   color: var(--ink-soft);
 }
 
 .discover-card-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
+  gap: 5px;
 }
 
-.discover-sentinel {
-  height: 1px;
+.discover-card-fit-hint {
+  font-size: 11px;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+/* ------------------------------ Interest ------------------------------- */
+
+.discover-interest {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-l);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: var(--paper-raised);
+}
+
+.discover-interest h2 {
+  font-size: 14px;
+  margin-bottom: 6px;
 }
 
 /* ------------------------------ Model page ------------------------------ */
@@ -168,7 +443,7 @@
 .model-page {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 16px;
 }
 
 .model-page-back {
@@ -179,14 +454,30 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 7px;
+}
+
+.model-page-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .model-page-head h1 {
   font-family: var(--font-display);
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: -0.01em;
+}
+
+.model-page-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
 }
 
 .model-page-gated {
@@ -197,42 +488,124 @@
   padding: 8px 12px;
 }
 
-.model-page-note {
+.model-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.model-page-files {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.model-page-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.model-page-section-head h2 {
+  font-size: 14.5px;
+}
+
+.model-page-panel-title {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.model-quant-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-l);
+  background: var(--paper-raised);
+  overflow: hidden;
+}
+
+.model-quant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.model-quant-row:last-child {
+  border-bottom: 0;
+}
+
+.model-quant-row.is-preselected {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.model-quant-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
   font-size: 12.5px;
+}
+
+.model-quant-label {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.model-quant-fact {
   color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.model-quant-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .model-page-readme {
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-l);
-  padding: 14px 18px;
+  padding: 10px 14px;
   background: var(--paper-raised);
 }
 
 .model-page-readme summary {
   cursor: pointer;
   font-weight: 700;
-  font-size: 14.5px;
+  font-size: 13.5px;
   color: var(--ink-soft);
   user-select: none;
 }
 
 .model-page-readme[open] summary {
-  margin-bottom: 12px;
-  color: var(--ink);
+  margin-bottom: 10px;
 }
 
-.model-page-files h2 {
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 700;
-  margin-bottom: 8px;
-}
+@media (max-width: 760px) {
+  .discover-col {
+    padding: 12px 18px 40px;
+  }
 
-/* The fit badge is a third line stacked under name/meta in the shared
- * .settings-hf-file-info column (reused from the Models page's "Add your
- * own model"); give it a little breathing room from the meta line above it. */
-.model-page-files .settings-hf-file-info .badge {
-  margin-top: 4px;
-  align-self: flex-start;
+  .discover-table th:nth-child(4),
+  .discover-table td:nth-child(4) {
+    display: none;
+  }
+
+  .discover-table th:nth-child(1) { width: 48%; }
+  .discover-table th:nth-child(2) { width: 34%; }
+  .discover-table th:nth-child(3) { width: 18%; }
+
+  .discover-filter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .model-quant-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }

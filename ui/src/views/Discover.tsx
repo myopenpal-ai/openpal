@@ -1,36 +1,49 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
-import {
-  estimateAnswerDuration,
-  FIT_BADGE,
-  fitLabel,
-  formatBytes,
-  formatTokensPerSec,
-  roughFitLabel,
-  totalModelSizeBytes,
-} from "../lib/format";
-import { estimateTokensPerSec } from "../lib/speedEstimate";
-import Markdown from "../components/Markdown";
+import { FIT_BADGE, roughFitLabel } from "../lib/format";
 import CustomModelMetadataDialog from "../components/CustomModelMetadataDialog";
 import type {
   CustomModelPrefill,
   HfFileRef,
-  HfModelDetails,
   HfModelSummary,
-  HfQuantPicker,
   HfSortKey,
   InterestModelInfo,
 } from "../lib/types";
 import { useStore } from "../state/store";
-
-const SORT_OPTIONS: HfSortKey[] = ["trending", "downloads", "likes", "lastModified"];
+import ModelPage from "./discover/ModelPage";
+import {
+  activeFilterCount,
+  EMPTY_FILTERS,
+  isRepoId,
+  matchesFilters,
+  quantOptions,
+  serverSearchQuery,
+  SORT_OPTIONS,
+  toggleQuant,
+  type DiscoverFilters,
+} from "./discover/filters";
 
 const SEARCH_DEBOUNCE_MS = 400;
 
-/** All browsing happens on the default branch — there's no revision picker
- * in v1 (see docs/design/HF_BROWSER.md open questions). */
-const REVISION = "main";
+const LICENSE_SUGGESTIONS = [
+  "apache-2.0",
+  "mit",
+  "llama3.2",
+  "llama3.1",
+  "gemma",
+  "cc-by-4.0",
+  "other",
+];
 
 function formatCount(n: number | null): string {
   if (n === null) return "-";
@@ -39,8 +52,6 @@ function formatCount(n: number | null): string {
   return String(n);
 }
 
-/** "owner/repo" -> ("owner", "repo"), falling back to the whole id if it's
- * ever missing the slash (shouldn't happen for anything the hub returns). */
 function splitRepoId(repoId: string): { owner: string; name: string } {
   const slash = repoId.indexOf("/");
   return slash === -1
@@ -48,22 +59,50 @@ function splitRepoId(repoId: string): { owner: string; name: string } {
     : { owner: repoId.slice(0, slash), name: repoId.slice(slash + 1) };
 }
 
+function formatDate(iso: string | null): string {
+  if (!iso) return "-";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "-";
+  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest("input, textarea, select, [contenteditable='true']") !== null
+  );
+}
+
 export default function Discover() {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<HfSortKey>("trending");
+  const [filters, setFilters] = useState<DiscoverFilters>(EMPTY_FILTERS);
+  const [view, setView] = useState<"table" | "cards">("table");
   const [results, setResults] = useState<HfModelSummary[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [openRepoId, setOpenRepoId] = useState<string | null>(null);
-  const [onlyFitting, setOnlyFitting] = useState(false);
+  const [interestOpen, setInterestOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [interest, setInterest] = useState<InterestModelInfo[]>([]);
   const [prefill, setPrefill] = useState<CustomModelPrefill | null>(null);
+
   const refreshModels = useStore((s) => s.refreshModels);
   const startDownload = useStore((s) => s.startDownload);
   const setNotice = useStore((s) => s.setNotice);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const filterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const restoreScrollRef = useRef<number | null>(null);
 
   const refreshInterest = async () => {
     try {
@@ -103,34 +142,35 @@ export default function Discover() {
     }
   };
 
-  // The fit hint is a rough estimate (typical quant, not the file the user
-  // will actually pick — see HfModelSummary.fit), so "only fitting" also
-  // hides repos the hub couldn't estimate at all rather than assume they fit.
-  const visibleResults = onlyFitting
-    ? results.filter((m) => m.fit !== null && m.fit !== "tooBig")
-    : results;
+  const { author: authorFilter, license: licenseFilter } = filters;
 
-  // Tauri invokes aren't cancellable, so a slow response for an earlier
-  // query/sort must never clobber a later one's results — every fetch below
-  // is stamped with the sequence number current when it started and checks
-  // it's still current before touching state. This also makes React
-  // StrictMode's double-invoked effects safe: the first (cleaned-up)
-  // invocation's response arrives with a stale sequence and is dropped.
+  // Tauri invokes aren't cancellable. Every search/page fetch is stamped with
+  // a sequence token and stale responses are dropped. Client-side filter
+  // changes are deliberately not dependencies here: they never fetch.
   const requestSeq = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => {
+      alive.current = false;
+    };
   }, []);
 
-  // Debounced search-or-sort fetch, replacing the result set from page 1.
   useEffect(() => {
     const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
+    setLoadMoreError(null);
+    setLoadingMore(false);
+    setActiveIndex(0);
     const timer = window.setTimeout(() => {
+      const serverFilters: DiscoverFilters = {
+        ...EMPTY_FILTERS,
+        author: authorFilter,
+        license: licenseFilter,
+      };
       void api
-        .searchHfHub({ search: query.trim() || null, author: null, pipelineTag: null, sort, cursor: null })
+        .searchHfHub(serverSearchQuery(query, sort, serverFilters, null))
         .then((page) => {
           if (!alive.current || seq !== requestSeq.current) return;
           setResults(page.models);
@@ -148,15 +188,20 @@ export default function Discover() {
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query, sort]);
+  }, [query, sort, authorFilter, licenseFilter, retryTick]);
 
   const loadMore = () => {
     if (loadingMore || loading || !nextCursor) return;
     setLoadingMore(true);
-    setError(null);
+    setLoadMoreError(null);
     const seq = ++requestSeq.current;
+    const serverFilters: DiscoverFilters = {
+      ...EMPTY_FILTERS,
+      author: authorFilter,
+      license: licenseFilter,
+    };
     void api
-      .searchHfHub({ search: query.trim() || null, author: null, pipelineTag: null, sort, cursor: nextCursor })
+      .searchHfHub(serverSearchQuery(query, sort, serverFilters, nextCursor))
       .then((page) => {
         if (!alive.current || seq !== requestSeq.current) return;
         setResults((prev) => [...prev, ...page.models]);
@@ -164,7 +209,7 @@ export default function Discover() {
       })
       .catch((err: unknown) => {
         if (!alive.current || seq !== requestSeq.current) return;
-        setError(String(err));
+        setLoadMoreError(String(err));
       })
       .finally(() => {
         if (!alive.current || seq !== requestSeq.current) return;
@@ -172,15 +217,30 @@ export default function Discover() {
       });
   };
 
-  // Infinite scroll: fetch the next page once the sentinel below the grid
-  // enters the viewport. Re-observing on every render is cheap (one element)
-  // and keeps `loadMore` a plain closure over current state, rather than
-  // threading everything through refs. Suspended while the model page is open
-  // (the sentinel isn't mounted then, so this is mostly a no-op either way).
+  const visibleResults = useMemo(
+    () => results.filter((m) => matchesFilters(m, filters)),
+    [results, filters],
+  );
+  const quants = useMemo(() => quantOptions(results), [results]);
+  const licenses = useMemo(() => {
+    const all = new Set(LICENSE_SUGGESTIONS);
+    for (const m of results) if (m.license) all.add(m.license);
+    if (filters.license) all.add(filters.license);
+    return [...all].sort();
+  }, [results, filters.license]);
+
+  useEffect(() => {
+    setActiveIndex((i) => Math.min(i, Math.max(0, visibleResults.length - 1)));
+  }, [visibleResults.length]);
+
+  // Infinite scroll: one sentinel below the rows; suspended while a model
+  // page is open. If client-side filters hide every loaded row, the explicit
+  // "Load more" button below is the only way to widen — we never auto-fetch
+  // page after page looking for a match.
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const node = sentinelRef.current;
-    if (!node) return;
+    if (!node || openRepoId) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) loadMore();
@@ -191,17 +251,155 @@ export default function Discover() {
     return () => observer.disconnect();
   });
 
+  const openModel = (repoId: string, index?: number) => {
+    restoreScrollRef.current = scrollRef.current?.scrollTop ?? 0;
+    if (index !== undefined) setActiveIndex(index);
+    setFiltersOpen(false);
+    setOpenRepoId(repoId);
+  };
+
+  const goBack = () => setOpenRepoId(null);
+
+  useLayoutEffect(() => {
+    if (!openRepoId && restoreScrollRef.current !== null) {
+      if (scrollRef.current) scrollRef.current.scrollTop = restoreScrollRef.current;
+      restoreScrollRef.current = null;
+      listRef.current?.focus({ preventScroll: true });
+    }
+  }, [openRepoId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        // A metadata dialog stacked on top owns Escape; don't navigate the
+        // browser underneath it. MoreDialog listens in the bubble phase and
+        // stops Escape from reaching window listeners, so handling a popover
+        // or the model-page back action has to happen in the capture phase.
+        if (prefill) return;
+        if (filtersOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setFiltersOpen(false);
+          filterButtonRef.current?.focus();
+          return;
+        }
+        if (openRepoId) {
+          e.preventDefault();
+          e.stopPropagation();
+          goBack();
+        }
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !filtersOpen &&
+        !openRepoId &&
+        !isEditableTarget(e.target)
+      ) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [filtersOpen, openRepoId, prefill]);
+
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !filterPopoverRef.current?.contains(target) &&
+        !filterButtonRef.current?.contains(target)
+      ) {
+        setFiltersOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [filtersOpen]);
+
+  const moveActive = (next: number) => {
+    if (visibleResults.length === 0) return;
+    const clamped = Math.max(0, Math.min(next, visibleResults.length - 1));
+    setActiveIndex(clamped);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`discover-row-${clamped}`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  };
+
+  const onListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveActive(activeIndex + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveActive(activeIndex - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveActive(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveActive(visibleResults.length - 1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const model = visibleResults[activeIndex];
+      if (model) openModel(model.repoId, activeIndex);
+    }
+  };
+
+  const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" && visibleResults.length > 0) {
+      e.preventDefault();
+      modelFocusList();
+    } else if (e.key === "Enter" && isRepoId(query)) {
+      e.preventDefault();
+      openModel(query.trim());
+    }
+  };
+
+  const modelFocusList = () => {
+    setActiveIndex(0);
+    listRef.current?.focus();
+  };
+
+  const onSearchPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text");
+    if (isRepoId(pasted)) {
+      e.preventDefault();
+      openModel(pasted.trim());
+    }
+  };
+
+  const activeFilters = activeFilterCount(filters);
+  const selected = visibleResults[activeIndex] ?? null;
+  const serverFilterActive = filters.author.trim() !== "" || filters.license !== "";
+  const clientFilterActive =
+    filters.minParams.trim() !== "" ||
+    filters.maxParams.trim() !== "" ||
+    filters.minSize.trim() !== "" ||
+    filters.maxSize.trim() !== "" ||
+    filters.quants.length > 0 ||
+    filters.fitOnly ||
+    filters.vision ||
+    filters.moe;
+
   return (
     <div className="discover">
-      <div className="discover-scroll">
+      <div className="discover-scroll" ref={scrollRef}>
         <div className="discover-col">
           {openRepoId ? (
             <ModelPage
+              key={openRepoId}
               repoId={openRepoId}
-              onBack={() => setOpenRepoId(null)}
+              onBack={goBack}
               interest={interest}
-              onAddInterest={(entry) => void addInterest(entry)}
-              onRemoveInterest={(entry) => void removeInterest(entry)}
+              onAddInterest={addInterest}
+              onRemoveInterest={removeInterest}
               onDownload={(entry) => void downloadFromInterest(entry)}
             />
           ) : (
@@ -211,19 +409,17 @@ export default function Discover() {
                 <p>{t("discover.subtitle")}</p>
               </header>
 
-              <InterestList
-                entries={interest}
-                onDownload={(entry) => void downloadFromInterest(entry)}
-                onRemove={(entry) => void removeInterest(entry)}
-              />
-
               <div className="discover-controls">
                 <input
+                  ref={searchRef}
+                  className="discover-search"
                   type="text"
                   aria-label={t("discover.searchLabel")}
                   placeholder={t("discover.searchPlaceholder")}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={onSearchKeyDown}
+                  onPaste={onSearchPaste}
                 />
                 <select
                   className="settings-select"
@@ -237,37 +433,151 @@ export default function Discover() {
                     </option>
                   ))}
                 </select>
-                <label className="discover-fit-toggle">
-                  <input
-                    type="checkbox"
-                    checked={onlyFitting}
-                    onChange={(e) => setOnlyFitting(e.target.checked)}
-                  />
-                  {t("discover.fitToggle")}
-                </label>
+                <div className="discover-filter-anchor">
+                  <button
+                    ref={filterButtonRef}
+                    className={`btn-quiet discover-filters-button${filtersOpen ? " is-open" : ""}`}
+                    aria-expanded={filtersOpen}
+                    aria-controls="discover-filters"
+                    onClick={() => setFiltersOpen((open) => !open)}
+                  >
+                    {t("discover.filters")}
+                    {activeFilters > 0 && (
+                      <span className="discover-count-badge">{activeFilters}</span>
+                    )}
+                  </button>
+                  {filtersOpen && (
+                    <FilterPopover
+                      ref={filterPopoverRef}
+                      filters={filters}
+                      onChange={setFilters}
+                      onClear={() => setFilters(EMPTY_FILTERS)}
+                      licenses={licenses}
+                      quants={quants}
+                    />
+                  )}
+                </div>
+                <button
+                  className={`btn-quiet discover-interest-button${interestOpen ? " is-open" : ""}`}
+                  aria-expanded={interestOpen}
+                  onClick={() => setInterestOpen((open) => !open)}
+                >
+                  {t("discover.savedButton", { count: interest.length })}
+                </button>
+                <div className="discover-view-toggle" role="group" aria-label={t("discover.view.label")}>
+                  <button
+                    className={view === "table" ? "is-active" : ""}
+                    aria-pressed={view === "table"}
+                    onClick={() => setView("table")}
+                  >
+                    {t("discover.view.compact")}
+                  </button>
+                  <button
+                    className={view === "cards" ? "is-active" : ""}
+                    aria-pressed={view === "cards"}
+                    onClick={() => setView("cards")}
+                  >
+                    {t("discover.view.cards")}
+                  </button>
+                </div>
               </div>
 
-              {error && <p className="model-error" role="alert">{error}</p>}
+              {activeFilters > 0 && (
+                <div className="discover-active-filters">
+                  <span>{t("discover.activeFilters", { count: activeFilters })}</span>
+                  <button className="btn-quiet" onClick={() => setFilters(EMPTY_FILTERS)}>
+                    {t("discover.clearFilters")}
+                  </button>
+                </div>
+              )}
+
+              {interestOpen && (
+                <InterestList
+                  entries={interest}
+                  onDownload={(entry) => void downloadFromInterest(entry)}
+                  onRemove={(entry) => void removeInterest(entry)}
+                />
+              )}
+
+              {error && (
+                <div className="discover-state-panel" role="alert">
+                  <p>{error}</p>
+                  <button className="btn-quiet" onClick={() => setRetryTick((n) => n + 1)}>
+                    {t("discover.retry")}
+                  </button>
+                </div>
+              )}
 
               {loading ? (
-                <p className="discover-status" role="status">{t("discover.looking")}</p>
-              ) : results.length === 0 ? (
+                <p className="discover-status" role="status">
+                  {t("discover.looking")}
+                </p>
+              ) : error ? null : results.length === 0 ? (
                 <div className="discover-empty" role="status">
                   <p>{t("discover.emptyResults")}</p>
                 </div>
               ) : visibleResults.length === 0 ? (
                 <div className="discover-empty" role="status">
-                  <p>{t("discover.emptyFitting")}</p>
+                  <p>{t("discover.emptyClientFilters")}</p>
+                  <div className="discover-state-actions">
+                    {nextCursor && (
+                      <button className="btn-quiet" disabled={loadingMore} onClick={loadMore}>
+                        {loadingMore ? t("discover.loadingMore") : t("discover.loadMore")}
+                      </button>
+                    )}
+                    {activeFilters > 0 && (
+                      <button className="btn-quiet" onClick={() => setFilters(EMPTY_FILTERS)}>
+                        {t("discover.clearFilters")}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
-                  <div className="discover-grid">
-                    {visibleResults.map((m) => (
-                      <DiscoverCard key={m.repoId} model={m} onOpen={() => setOpenRepoId(m.repoId)} />
-                    ))}
+                  {serverFilterActive || clientFilterActive ? (
+                    <p className="discover-filter-scope">{t("discover.filter.scope")}</p>
+                  ) : null}
+                  <div
+                    ref={listRef}
+                    className="discover-results"
+                    role="listbox"
+                    aria-label={t("discover.resultsLabel")}
+                    aria-activedescendant={
+                      selected ? `discover-row-${activeIndex}` : undefined
+                    }
+                    tabIndex={0}
+                    onKeyDown={onListKeyDown}
+                  >
+                    {view === "table" ? (
+                      <ResultTable
+                        results={visibleResults}
+                        activeIndex={activeIndex}
+                        onOpen={openModel}
+                        onHover={setActiveIndex}
+                      />
+                    ) : (
+                      <ResultCards
+                        results={visibleResults}
+                        activeIndex={activeIndex}
+                        onOpen={openModel}
+                        onHover={setActiveIndex}
+                      />
+                    )}
                   </div>
                   <div ref={sentinelRef} className="discover-sentinel" />
-                  {loadingMore && <p className="discover-status" role="status">{t("discover.loadingMore")}</p>}
+                  {loadingMore && (
+                    <p className="discover-status" role="status">
+                      {t("discover.loadingMore")}
+                    </p>
+                  )}
+                  {loadMoreError && (
+                    <div className="discover-state-panel" role="alert">
+                      <p>{loadMoreError}</p>
+                      <button className="btn-quiet" onClick={loadMore}>
+                        {t("discover.retry")}
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </>
@@ -286,6 +596,157 @@ export default function Discover() {
           onClose={() => setPrefill(null)}
         />
       )}
+    </div>
+  );
+}
+
+function FilterPopover({
+  ref,
+  filters,
+  onChange,
+  onClear,
+  licenses,
+  quants,
+}: {
+  ref: RefObject<HTMLDivElement | null>;
+  filters: DiscoverFilters;
+  onChange: (filters: DiscoverFilters) => void;
+  onClear: () => void;
+  licenses: string[];
+  quants: string[];
+}) {
+  const { t } = useTranslation();
+  const patch = (part: Partial<DiscoverFilters>) => onChange({ ...filters, ...part });
+
+  return (
+    <div
+      ref={ref}
+      id="discover-filters"
+      className="discover-filter-popover"
+      role="dialog"
+      aria-label={t("discover.filters")}
+    >
+      <div className="discover-filter-grid">
+        <label>
+          <span>{t("discover.filter.author")}</span>
+          <input
+            type="text"
+            value={filters.author}
+            onChange={(e) => patch({ author: e.target.value })}
+          />
+        </label>
+        <label>
+          <span>{t("discover.filter.license")}</span>
+          <select value={filters.license} onChange={(e) => patch({ license: e.target.value })}>
+            <option value="">{t("discover.filter.any")}</option>
+            {licenses.map((license) => (
+              <option key={license} value={license}>
+                {license}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{t("discover.filter.size")} (B)</span>
+          <div className="discover-range">
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={t("discover.filter.minParams")}
+              placeholder="min"
+              value={filters.minParams}
+              onChange={(e) => patch({ minParams: e.target.value })}
+            />
+            <span>–</span>
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={t("discover.filter.maxParams")}
+              placeholder="max"
+              value={filters.maxParams}
+              onChange={(e) => patch({ maxParams: e.target.value })}
+            />
+          </div>
+        </label>
+        <label>
+          <span>{t("discover.filter.repoSize")} (GB)</span>
+          <div className="discover-range">
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={t("discover.filter.minSize")}
+              placeholder="min"
+              value={filters.minSize}
+              onChange={(e) => patch({ minSize: e.target.value })}
+            />
+            <span>–</span>
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={t("discover.filter.maxSize")}
+              placeholder="max"
+              value={filters.maxSize}
+              onChange={(e) => patch({ maxSize: e.target.value })}
+            />
+          </div>
+        </label>
+      </div>
+
+      <fieldset className="discover-filter-quants">
+        <legend>{t("discover.filter.quant")}</legend>
+        {quants.length === 0 ? (
+          <span className="settings-hint">{t("discover.filter.noQuants")}</span>
+        ) : (
+          quants.map((quant) => (
+            <label key={quant}>
+              <input
+                type="checkbox"
+                checked={filters.quants.includes(quant)}
+                onChange={() => onChange(toggleQuant(filters, quant))}
+              />
+              {quant}
+            </label>
+          ))
+        )}
+      </fieldset>
+
+      <div className="discover-filter-toggles">
+        <label>
+          <input
+            type="checkbox"
+            checked={filters.fitOnly}
+            onChange={(e) => patch({ fitOnly: e.target.checked })}
+          />
+          {t("discover.filter.fit")}
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={filters.vision}
+            onChange={(e) => patch({ vision: e.target.checked })}
+          />
+          {t("discover.filter.vision")}
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={filters.moe}
+            onChange={(e) => patch({ moe: e.target.checked })}
+          />
+          {t("discover.filter.moe")}
+        </label>
+      </div>
+
+      <p className="settings-hint">{t("discover.filter.loadedHint")}</p>
+      <div className="discover-filter-actions">
+        <button className="btn-quiet" onClick={onClear}>
+          {t("discover.clearFilters")}
+        </button>
+      </div>
     </div>
   );
 }
@@ -309,7 +770,9 @@ function InterestList({
           <li key={`${entry.repoId}|${entry.revision}|${entry.filePath}`}>
             <div className="settings-hf-file-info">
               <span className="settings-hf-file-name">{entry.filePath}</span>
-              <span className="settings-hf-file-meta">{entry.repoId} · {entry.revision}</span>
+              <span className="settings-hf-file-meta">
+                {entry.repoId} · {entry.revision}
+              </span>
               {entry.downloadedModelId && (
                 <span className="badge badge-neutral">{t("interest.downloaded")}</span>
               )}
@@ -318,14 +781,26 @@ function InterestList({
               {!entry.downloadedModelId && (
                 <button
                   className="btn-quiet"
-                  onClick={() => onDownload({ repoId: entry.repoId, revision: entry.revision, filePath: entry.filePath })}
+                  onClick={() =>
+                    onDownload({
+                      repoId: entry.repoId,
+                      revision: entry.revision,
+                      filePath: entry.filePath,
+                    })
+                  }
                 >
                   {t("interest.download")}
                 </button>
               )}
               <button
                 className="btn-quiet btn-danger-quiet"
-                onClick={() => onRemove({ repoId: entry.repoId, revision: entry.revision, filePath: entry.filePath })}
+                onClick={() =>
+                  onRemove({
+                    repoId: entry.repoId,
+                    revision: entry.revision,
+                    filePath: entry.filePath,
+                  })
+                }
               >
                 {t("interest.remove")}
               </button>
@@ -337,270 +812,135 @@ function InterestList({
   );
 }
 
-function DiscoverCard({ model, onOpen }: { model: HfModelSummary; onOpen: () => void }) {
+function ResultTable({
+  results,
+  activeIndex,
+  onOpen,
+  onHover,
+}: {
+  results: HfModelSummary[];
+  activeIndex: number;
+  onOpen: (repoId: string, index: number) => void;
+  onHover: (index: number) => void;
+}) {
   const { t } = useTranslation();
-  const { owner: fallbackOwner, name } = splitRepoId(model.repoId);
-  const owner = model.author ?? fallbackOwner;
-
   return (
-    <article className="discover-card" role="button" tabIndex={0} onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-    >
-      <div className="discover-card-head">
-        <h2 title={model.repoId}>{name}</h2>
-        {model.gated && <span className="badge badge-tight">{t("discover.gatedBadge")}</span>}
-        {model.fit && (
-          <span className="discover-card-fit">
-            <span className={`badge ${FIT_BADGE[model.fit]}`} title={model.fitWhy ?? undefined}>
-              {roughFitLabel(model.fit)}
-            </span>
-            <span className="discover-card-fit-hint">{t("discover.fitEstimateHint")}</span>
-          </span>
-        )}
-      </div>
-      <p className="discover-card-owner">{owner}</p>
-      <div className="discover-card-stats">
-        <span>⬇ {formatCount(model.downloads)}</span>
-        <span>♥ {formatCount(model.likes)}</span>
-      </div>
-      {(model.pipelineTag || model.license) && (
-        <div className="discover-card-chips">
-          {model.pipelineTag && <span className="badge badge-neutral">{model.pipelineTag}</span>}
-          {model.license && <span className="badge badge-neutral">{model.license}</span>}
-        </div>
-      )}
-    </article>
+    <table className="discover-table">
+      <thead>
+        <tr>
+          <th>{t("discover.table.model")}</th>
+          <th>{t("discover.table.size")}</th>
+          <th>{t("discover.table.fit")}</th>
+          <th>{t("discover.table.updated")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {results.map((model, index) => {
+          const { owner: fallbackOwner, name } = splitRepoId(model.repoId);
+          const owner = model.author ?? fallbackOwner;
+          const paramsB = model.gguf?.totalParams != null ? model.gguf.totalParams / 1e9 : null;
+          const quants =
+            model.quants.length > 3
+              ? `${model.quants.slice(0, 3).join(", ")} +${model.quants.length - 3}`
+              : model.quants.join(", ");
+          return (
+            <tr
+              key={model.repoId}
+              id={`discover-row-${index}`}
+              role="option"
+              aria-selected={index === activeIndex}
+              className={index === activeIndex ? "is-active" : ""}
+              onMouseEnter={() => onHover(index)}
+              onClick={() => onOpen(model.repoId, index)}
+            >
+              <td>
+                <div className="discover-row-name">
+                  <strong title={model.repoId}>{name}</strong>
+                  {model.gated && <span className="badge badge-tight">{t("discover.gatedBadge")}</span>}
+                  {model.vision && <span className="badge badge-neutral">{t("discover.visionBadge")}</span>}
+                  {model.moe && <span className="badge badge-neutral">{t("discover.moeBadge")}</span>}
+                </div>
+                <span className="discover-row-sub">
+                  {owner} · ⬇ {formatCount(model.downloads)} · ♥ {formatCount(model.likes)}
+                </span>
+              </td>
+              <td>
+                <span>{paramsB != null ? `${paramsB.toFixed(1)}B` : "-"}</span>
+                <span className="discover-row-sub" title={quants}>
+                  {quants || "-"}
+                </span>
+              </td>
+              <td>
+                {model.fit ? (
+                  <span className={`badge ${FIT_BADGE[model.fit]}`} title={model.fitWhy ?? undefined}>
+                    {roughFitLabel(model.fit)}
+                  </span>
+                ) : (
+                  "-"
+                )}
+              </td>
+              <td className="discover-row-date">{formatDate(model.lastModified)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
-function ModelPage({
-  repoId,
-  onBack,
-  interest,
-  onAddInterest,
-  onRemoveInterest,
-  onDownload,
+function ResultCards({
+  results,
+  activeIndex,
+  onOpen,
+  onHover,
 }: {
-  repoId: string;
-  onBack: () => void;
-  interest: InterestModelInfo[];
-  onAddInterest: (entry: HfFileRef) => void;
-  onRemoveInterest: (entry: HfFileRef) => void;
-  onDownload: (entry: HfFileRef) => void;
+  results: HfModelSummary[];
+  activeIndex: number;
+  onOpen: (repoId: string, index: number) => void;
+  onHover: (index: number) => void;
 }) {
   const { t } = useTranslation();
-  const hardware = useStore((s) => s.report)?.hardware;
-
-  const [details, setDetails] = useState<HfModelDetails | null>(null);
-  const [detailsError, setDetailsError] = useState<string | null>(null);
-  const [loadingDetails, setLoadingDetails] = useState(true);
-
-  const [picker, setPicker] = useState<HfQuantPicker | null>(null);
-  const [pickerError, setPickerError] = useState<string | null>(null);
-  const [loadingPicker, setLoadingPicker] = useState(true);
-
-  const [readme, setReadme] = useState<string | null>(null);
-  const [readmeError, setReadmeError] = useState<string | null>(null);
-  const [loadingReadme, setLoadingReadme] = useState(false);
-
-  const [busyPath, setBusyPath] = useState<string | null>(null);
-
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-
-  // Every fetch below is keyed off `repoId` and guards on `alive` — opening a
-  // different model while one is still loading (or navigating back and into
-  // another) must never let a stale response land on the new page.
-  useEffect(() => {
-    setLoadingDetails(true);
-    setDetailsError(null);
-    setDetails(null);
-    void api
-      .getHfModelDetails(repoId)
-      .then((d) => { if (alive.current) setDetails(d); })
-      .catch((err: unknown) => { if (alive.current) setDetailsError(String(err)); })
-      .finally(() => { if (alive.current) setLoadingDetails(false); });
-  }, [repoId]);
-
-  useEffect(() => {
-    setLoadingPicker(true);
-    setPickerError(null);
-    setPicker(null);
-    void api
-      .getHfQuantPicker(repoId, REVISION)
-      .then((p) => { if (alive.current) setPicker(p); })
-      .catch((err: unknown) => { if (alive.current) setPickerError(String(err)); })
-      .finally(() => { if (alive.current) setLoadingPicker(false); });
-  }, [repoId]);
-
-  useEffect(() => {
-    setReadme(null);
-    setReadmeError(null);
-  }, [repoId]);
-
-  const loadReadme = () => {
-    if (readme !== null || loadingReadme) return;
-    setLoadingReadme(true);
-    setReadmeError(null);
-    void api
-      .getHfModelReadme(repoId, REVISION)
-      .then((text) => { if (alive.current) setReadme(text); })
-      .catch((err: unknown) => { if (alive.current) setReadmeError(String(err)); })
-      .finally(() => { if (alive.current) setLoadingReadme(false); });
-  };
-
-  const { owner: fallbackOwner, name } = splitRepoId(repoId);
-  const owner = details?.author ?? fallbackOwner;
-  const gated = details?.gated ?? false;
-
   return (
-    <div className="model-page">
-      <button className="btn-quiet model-page-back" onClick={onBack}>
-        {t("discover.backToBrowse")}
-      </button>
-
-      <header className="model-page-head">
-        <h1 title={repoId}>{name}</h1>
-        <p className="discover-card-owner">{t("discover.byOwner", { owner })}</p>
-
-        {gated && <p className="model-page-gated">{t("discover.gatedNotice")}</p>}
-
-        <div className="discover-card-chips">
-          {details?.pipelineTag && <span className="badge badge-neutral">{details.pipelineTag}</span>}
-          {details?.license && <span className="badge badge-neutral">{details.license}</span>}
-          {details?.gguf?.architecture && (
-            <span className="badge badge-neutral">{details.gguf.architecture}</span>
-          )}
-          {details?.downloads != null && (
-            <span className="badge badge-neutral">
-              {t("discover.downloadsCount", { count: formatCount(details.downloads) })}
-            </span>
-          )}
-          {details?.likes != null && <span className="badge badge-neutral">♥ {formatCount(details.likes)}</span>}
-        </div>
-
-        {details?.gguf?.contextLength != null && (
-          <p className="model-page-note">
-            {t("discover.contextNote", { count: details.gguf.contextLength.toLocaleString() })}
-          </p>
-        )}
-
-        <button className="btn-quiet" onClick={() => void api.openLink(`https://huggingface.co/${repoId}`)}>
-          {t("discover.openOnHf")}
-        </button>
-
-        {detailsError && <p className="model-error" role="alert">{detailsError}</p>}
-        {loadingDetails && !details && !detailsError && (
-          <p className="discover-status" role="status">{t("discover.loadingGeneric")}</p>
-        )}
-      </header>
-
-      <details className="model-page-readme" onToggle={(e) => (e.target as HTMLDetailsElement).open && loadReadme()}>
-        <summary>{t("discover.modelCardSummary")}</summary>
-        {loadingReadme ? (
-          <p className="discover-status" role="status">{t("discover.loadingGeneric")}</p>
-        ) : readmeError ? (
-          <p className="model-error" role="alert">{readmeError}</p>
-        ) : readme !== null ? (
-          readme.trim() ? (
-            <Markdown>{readme}</Markdown>
-          ) : (
-            <p className="discover-status" role="status">{t("discover.noModelCard")}</p>
-          )
-        ) : null}
-      </details>
-
-      <section className="model-page-files">
-        <h2>{t("discover.filesHeading")}</h2>
-        {loadingPicker ? (
-          <p className="discover-status" role="status">{t("discover.looking")}</p>
-        ) : pickerError ? (
-          <p className="model-error" role="alert">{pickerError}</p>
-        ) : picker && picker.options.length > 0 ? (
-          <ul className="settings-hf-files">
-            {picker.options.map((opt) => {
-              const speed = hardware
-                ? estimateTokensPerSec(
-                    {
-                      sizeBytes: opt.file.sizeBytes,
-                      extraShards: opt.file.extraShards,
-                      moe: opt.moe,
-                      activeParamsB: opt.activeParamsB,
-                      paramsB: opt.paramsB,
-                    },
-                    hardware,
-                    opt.fit,
-                  )
-                : 0;
-              const duration = estimateAnswerDuration(speed);
-              return (
-                <li
-                  key={opt.file.path}
-                  className={opt.file.path === picker.preselectPath ? "is-preselected" : ""}
-                >
-                  <div className="settings-hf-file-info">
-                    <span className="settings-hf-file-name" title={opt.file.path}>
-                      {opt.file.path}
-                    </span>
-                    <span className="settings-hf-file-meta">
-                      {opt.file.quant} · {formatBytes(totalModelSizeBytes(opt.file))}
-                      {opt.file.extraShards && opt.file.extraShards.length > 0 && (
-                        <> · {t("discover.filesCount", { count: opt.file.extraShards.length + 1 })}</>
-                      )}
-                    </span>
-                    <span className={`badge ${FIT_BADGE[opt.fit]}`} title={opt.why}>
-                      {fitLabel(opt.fit)}
-                    </span>
-                    {!opt.precise && (
-                      <span className="discover-card-fit-hint">{t("discover.moeUncertain")}</span>
-                    )}
-                    {speed > 0 && duration && (
-                      <span className="settings-hf-file-meta">
-                        {t("discover.longAnswerEstimate", { speed: formatTokensPerSec(speed), duration })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="settings-hf-file-actions">
-                    {(() => {
-                      const ref = { repoId: picker.repoId, revision: picker.revision, filePath: opt.file.path };
-                      const saved = interest.some(
-                        (e) => e.repoId === ref.repoId && e.revision === ref.revision && e.filePath === ref.filePath,
-                      );
-                      return (
-                        <>
-                          <button
-                            className="btn-quiet"
-                            disabled={busyPath !== null}
-                            onClick={() => {
-                              setBusyPath(opt.file.path);
-                              if (saved) onRemoveInterest(ref);
-                              else onAddInterest(ref);
-                              window.setTimeout(() => setBusyPath(null), 0);
-                            }}
-                          >
-                            {saved ? t("interest.remove") : t("interest.add")}
-                          </button>
-                          <button
-                            className="btn-quiet"
-                            disabled={opt.fit === "tooBig" || gated}
-                            onClick={() => onDownload(ref)}
-                          >
-                            {t("interest.download")}
-                          </button>
-                        </>
-                      );
-                    })()}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-
-      </section>
+    <div className="discover-grid">
+      {results.map((model, index) => {
+        const { owner: fallbackOwner, name } = splitRepoId(model.repoId);
+        const owner = model.author ?? fallbackOwner;
+        return (
+          <article
+            key={model.repoId}
+            id={`discover-row-${index}`}
+            role="option"
+            aria-selected={index === activeIndex}
+            className={`discover-card${index === activeIndex ? " is-active" : ""}`}
+            onMouseEnter={() => onHover(index)}
+            onClick={() => onOpen(model.repoId, index)}
+          >
+            <div className="discover-card-head">
+              <h2 title={model.repoId}>{name}</h2>
+              {model.gated && <span className="badge badge-tight">{t("discover.gatedBadge")}</span>}
+            </div>
+            <p className="discover-card-owner">{owner}</p>
+            <div className="discover-card-stats">
+              <span>⬇ {formatCount(model.downloads)}</span>
+              <span>♥ {formatCount(model.likes)}</span>
+            </div>
+            <div className="discover-card-chips">
+              {model.fit && (
+                <span className={`badge ${FIT_BADGE[model.fit]}`} title={model.fitWhy ?? undefined}>
+                  {roughFitLabel(model.fit)}
+                </span>
+              )}
+              {model.gguf?.totalParams != null && (
+                <span className="badge badge-neutral">
+                  {(model.gguf.totalParams / 1e9).toFixed(1)}B
+                </span>
+              )}
+              {model.vision && <span className="badge badge-neutral">{t("discover.visionBadge")}</span>}
+              {model.moe && <span className="badge badge-neutral">{t("discover.moeBadge")}</span>}
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }

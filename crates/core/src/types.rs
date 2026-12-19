@@ -696,6 +696,10 @@ pub struct HfSearchQuery {
     /// Restrict to one pipeline tag, e.g. "text-generation".
     #[serde(default)]
     pub pipeline_tag: Option<String>,
+    /// Restrict to one license id, e.g. "apache-2.0" (sent to the Hub as the
+    /// `license:<id>` tag filter).
+    #[serde(default)]
+    pub license: Option<String>,
     #[serde(default)]
     pub sort: HfSortKey,
     /// Opaque pagination cursor from a previous page's `nextCursor`; absent
@@ -718,6 +722,20 @@ pub struct HfModelSummary {
     pub pipeline_tag: Option<String>,
     #[serde(default)]
     pub library_name: Option<String>,
+    /// Complete, usable GGUF quantizations inferred from the repo's file list
+    /// returned by the same search request (`expand[]=siblings`). Empty when
+    /// the Hub omitted file names. Only complete shard sets are represented.
+    #[serde(default)]
+    pub quants: Vec<String>,
+    /// Whether the repo's Hub pipeline tag/tags indicate image understanding.
+    /// Best-effort inference, not a verified model capability.
+    #[serde(default)]
+    pub vision: bool,
+    /// Whether the repo's Hub tags/architecture/name indicate a
+    /// mixture-of-experts model. Best-effort inference, not a verified
+    /// property of the selected file.
+    #[serde(default)]
+    pub moe: bool,
     /// Downloads in the last 30 days (the hub API's own window, not all-time).
     #[serde(default)]
     pub downloads: Option<u64>,
@@ -776,6 +794,10 @@ pub struct HfGgufInfo {
     pub architecture: Option<String>,
     #[serde(default)]
     pub context_length: Option<u64>,
+    /// Total size of every file in the repo when the Hub reports it. This is
+    /// a repository-wide figure (all quants included), not one model file.
+    #[serde(default)]
+    pub total_file_size: Option<u64>,
 }
 
 /// The model-card page for one Hugging Face repo.
