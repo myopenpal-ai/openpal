@@ -1011,6 +1011,15 @@
     "betterAt": "What it is good at",
     "mtpLink": "Link an MTP or draft model",
     "mtpNone": "None",
+    "mtpModel": "Installed model",
+    "mtpChooseFile": "Choose a draft file…",
+    "mtpReplaceFile": "Replace draft file ({{name}})",
+    "mtpRemoveFile": "Remove draft file",
+    "mtp": {
+      "experimental": "MTP support is experimental and only works with some models.",
+      "incompatible": "This file does not look compatible with the selected model.",
+      "engineUnsupported": "Your current engine cannot use MTP; OpenPal will run without it."
+    },
     "visionNeedsProjector": "Add the model's vision projector file before enabling images.",
     "displayName": "Display name",
     "description": "Description",

@@ -1283,6 +1283,24 @@ mod tests {
     }
 
     #[test]
+    fn strip_mtp_args_also_removes_external_draft_model_and_offload() {
+        let mut args = vec![
+            "--no-warmup".to_string(),
+            "--spec-type".to_string(),
+            "draft-mtp".to_string(),
+            "--spec-draft-n-max".to_string(),
+            "4".to_string(),
+            "--spec-draft-model".to_string(),
+            "/models/draft.gguf".to_string(),
+            "--spec-draft-ngl".to_string(),
+            "0".to_string(),
+        ];
+        strip_mtp_args(&mut args);
+        assert_eq!(args, vec!["--no-warmup"]);
+        assert!(!args.iter().any(|a| a.contains("draft.gguf")));
+    }
+
+    #[test]
     fn strip_mtp_args_handles_equals_form_and_adjacent_spec_flags() {
         let mut args = vec![
             "--spec-type=draft-mtp".to_string(),

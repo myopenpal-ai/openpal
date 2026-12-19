@@ -1011,6 +1011,15 @@
     "betterAt": "Ce en quoi il excelle",
     "mtpLink": "Associer un modèle MTP ou draft",
     "mtpNone": "Aucun",
+    "mtpModel": "Modèle installé",
+    "mtpChooseFile": "Choisir un fichier draft…",
+    "mtpReplaceFile": "Remplacer le fichier draft ({{name}})",
+    "mtpRemoveFile": "Retirer le fichier draft",
+    "mtp": {
+      "experimental": "La prise en charge MTP est expérimentale et ne fonctionne qu'avec certains modèles.",
+      "incompatible": "Ce fichier ne semble pas compatible avec le modèle sélectionné.",
+      "engineUnsupported": "Votre moteur actuel ne peut pas utiliser MTP ; OpenPal fonctionnera sans."
+    },
     "visionNeedsProjector": "Ajoutez le fichier de projection visuelle du modèle avant d'activer les images.",
     "displayName": "Nom affiché",
     "description": "Description",

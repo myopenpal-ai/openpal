@@ -50,6 +50,6 @@ export function groupCapabilities(spec: ModelSpec): LibraryCapability[] {
  * MTP when *this* variant was verified. */
 export function variantCapabilities(spec: ModelSpec): LibraryCapability[] {
   const out = groupCapabilities(spec);
-  if (spec.mtp && !out.includes("mtp")) out.push("mtp");
+  if ((spec.mtp || spec.mtpCompanion) && !out.includes("mtp")) out.push("mtp");
   return out;
 }

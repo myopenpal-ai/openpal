@@ -580,12 +580,18 @@ function AdvancedDetails({ card }: { card: CatalogCard }) {
                   </span>
                 )}
                 <span
-                  className={`catalog-mtp${variant.spec.mtp ? " is-on" : ""}`}
+                  className={`catalog-mtp${variant.spec.mtp || variant.spec.mtpCompanion ? " is-on" : ""}`}
                   title={t(
-                    variant.spec.mtp ? "catalog.advanced.mtpOnTitle" : "catalog.advanced.mtpOffTitle",
+                    variant.spec.mtp || variant.spec.mtpCompanion
+                      ? "catalog.advanced.mtpOnTitle"
+                      : "catalog.advanced.mtpOffTitle",
                   )}
                 >
-                  {t(variant.spec.mtp ? "catalog.advanced.mtpOn" : "catalog.advanced.mtpOff")}
+                  {t(
+                    variant.spec.mtp || variant.spec.mtpCompanion
+                      ? "catalog.advanced.mtpOn"
+                      : "catalog.advanced.mtpOff",
+                  )}
                 </span>
               </li>
             ))}

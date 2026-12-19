@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 
 use crate::types::{
-    general_sampling_defaults, BenchmarkLink, ModelShard, ModelSource, ModelSpec, SamplingParams,
-    TaskType,
+    general_sampling_defaults, BenchmarkLink, ModelCompanion, ModelShard, ModelSource, ModelSpec,
+    SamplingParams, TaskType,
 };
 
 const CATALOG_JSON: &str = include_str!("../data/catalog.json");
@@ -114,6 +114,22 @@ struct CatalogVariant {
     extra_shards: Vec<CatalogShard>,
     #[serde(default)]
     mtp: bool,
+    /// Optional companion MTP/draft GGUF for a variant with no in-file heads.
+    #[serde(default)]
+    mtp_companion: Option<CatalogCompanion>,
+}
+
+/// Private companion DTO so typos fail through `deny_unknown_fields`, like
+/// shards. This is a curator assertion of verified compatibility, not
+/// something inferred from a file name or tensor list.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogCompanion {
+    url: String,
+    file_name: String,
+    size_bytes: u64,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 impl CatalogVariant {
@@ -240,6 +256,14 @@ fn parse_and_flatten(json: &str) -> Result<Vec<ModelSpec>, String> {
                 ));
             }
         }
+        if let Some(companion) = &model.mtp_companion {
+            if !urls.insert(companion.url.as_str()) {
+                return Err(format!(
+                    "model \"{}\": duplicate companion download URL \"{}\"",
+                    model.id, companion.url
+                ));
+            }
+        }
     }
 
     Ok(models)
@@ -357,6 +381,30 @@ fn validate_variant(group_id: &str, variant: &CatalogVariant) -> Result<(), Stri
             ));
         }
     }
+    if let Some(companion) = &variant.mtp_companion {
+        if !companion.url.starts_with("https://") {
+            return Err(format!("{label}: mtpCompanion url must be https"));
+        }
+        if companion.size_bytes == 0 {
+            return Err(format!("{label}: mtpCompanion sizeBytes must be positive"));
+        }
+        if !companion.file_name.ends_with(".gguf")
+            || companion.file_name.contains('/')
+            || companion.file_name.contains('\\')
+            || companion.file_name.contains("..")
+        {
+            return Err(format!(
+                "{label}: mtpCompanion fileName must be a plain .gguf file name"
+            ));
+        }
+        if companion
+            .sha256
+            .as_deref()
+            .is_none_or(|sha| sha.trim().is_empty())
+        {
+            return Err(format!("{label}: mtpCompanion sha256 must be set"));
+        }
+    }
     Ok(())
 }
 
@@ -431,6 +479,12 @@ fn flatten(group: &CatalogGroup, variant: &CatalogVariant) -> ModelSpec {
         mmproj_size_bytes: group.mmproj_size_bytes,
         mmproj_sha256: group.mmproj_sha256.clone(),
         mtp: variant.mtp,
+        mtp_companion: variant.mtp_companion.as_ref().map(|c| ModelCompanion {
+            url: c.url.clone(),
+            file_name: c.file_name.clone(),
+            size_bytes: c.size_bytes,
+            sha256: c.sha256.clone(),
+        }),
         task_scores: group.task_scores.clone(),
         user_task_tags: vec![],
         group_id: Some(group.id.clone()),
@@ -750,6 +804,26 @@ mod tests {
         value["schemaVersion"] = json!(3);
         let error = parse_value(&value).unwrap_err();
         assert!(error.contains("unsupported schemaVersion 3"), "{error}");
+    }
+
+    #[test]
+    fn a_variant_can_declare_an_optional_mtp_companion() {
+        let mut value = minimal_catalog();
+        value["models"][0]["variants"][0]["mtpCompanion"] = json!({
+            "url": "https://example.com/test-model-mtp.gguf",
+            "fileName": "test-model-mtp.gguf",
+            "sizeBytes": 250,
+            "sha256": "sha-mtp"
+        });
+        let models = parse_value(&value).unwrap();
+        let companion = models[0].mtp_companion.as_ref().unwrap();
+        assert_eq!(companion.file_name, "test-model-mtp.gguf");
+        assert_eq!(companion.size_bytes, 250);
+        assert!(!models[0].mtp);
+
+        value["models"][0]["variants"][0]["mtpCompanion"]["fileName"] = json!("../escape.gguf");
+        let error = parse_value(&value).unwrap_err();
+        assert!(error.contains("plain .gguf file name"), "{error}");
     }
 
     #[test]

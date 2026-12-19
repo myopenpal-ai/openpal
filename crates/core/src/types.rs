@@ -82,6 +82,56 @@ pub struct ModelShard {
     pub sha256: Option<String>,
 }
 
+/// An official companion file downloaded and loaded alongside a model — the
+/// second half of a two-file MTP setup (the first is the model's own GGUF).
+/// Same lifecycle as a model's primary file: verified against `sha256` when
+/// present, resumable, and removable with the model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelCompanion {
+    pub url: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// Footer-only evidence from a GGUF header used to check a custom draft link.
+/// Never proves that the engine can run the file as MTP — that stays a hard
+/// `--help` gate — but a mismatch is enough to reject the link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFingerprint {
+    #[serde(default)]
+    pub architecture: Option<String>,
+    #[serde(default)]
+    pub vocab_size: Option<u64>,
+    #[serde(default)]
+    pub vocab_fingerprint: Option<u64>,
+}
+
+/// How confident a custom-link check is. `Verified` still shows the
+/// experimental warning: matching headers are necessary, not sufficient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MtpLinkStatus {
+    Verified,
+    Warning,
+    Incompatible,
+}
+
+/// A local draft/MTP GGUF picked through the native file dialog. The path is
+/// staged and persisted by the backend only — never accepted from editable
+/// text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMtpFile {
+    pub path: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub architecture: Option<String>,
+}
+
 /// A source link for a model's benchmark results — deliberately **not** a
 /// score. The catalog records where a curated scoreboard can be read (e.g.
 /// Artificial Analysis' public model page), never the numbers themselves:
@@ -118,10 +168,14 @@ pub struct CustomModelMetadata {
     /// `multilingual`). Never authoritative for engine features.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_capabilities: Vec<String>,
-    /// Optional link to an MTP/draft model id. Inert until a later ticket
-    /// verifies and arms it; never sets [`ModelSpec::mtp`].
+    /// Optional link to an installed model used as this custom model's draft.
+    /// Never sets [`ModelSpec::mtp`]; checked and engine-gated at start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtp_model_id: Option<String>,
+    /// Optional locally picked draft/MTP GGUF. Mutually exclusive with
+    /// `mtp_model_id`; also never sets [`ModelSpec::mtp`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtp_file: Option<CustomMtpFile>,
     /// Raw GGUF architecture string detected from the file header, kept for
     /// the read-only metadata view after the draft is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +312,12 @@ pub struct ModelSpec {
     /// that verification.
     #[serde(default)]
     pub mtp: bool,
+    /// For a curated variant whose MTP support is a separate companion file:
+    /// downloaded as an optional part of the model and loaded as the external
+    /// draft model when the engine supports it. `None` when MTP is in-file or
+    /// absent. Ignored when `mtp` is already true (in-file wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtp_companion: Option<ModelCompanion>,
     /// Hand-curated 0-100 fit score per [`TaskType`] (e.g. `{"coding": 85,
     /// "writing": 40}`) — how *good* this model is at a task, used by the
     /// opt-in `smart-model-router` plugin (`plugins/smart-model-router/`) for its
@@ -508,6 +568,10 @@ pub struct CustomModelEdit {
     pub task_tags: Vec<TaskType>,
     #[serde(default)]
     pub mtp_model_id: Option<String>,
+    /// Preserve/use the draft file staged on the server-held draft. Raw paths
+    /// are never accepted through this DTO.
+    #[serde(default)]
+    pub mtp_use_file: bool,
     #[serde(default)]
     pub vision: bool,
 }
@@ -527,6 +591,16 @@ pub struct CustomModelPrefill {
     pub has_mmproj: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj_name: Option<String>,
+    #[serde(default)]
+    pub has_mtp_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtp_file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtp_check: Option<MtpLinkStatus>,
+    /// False when the current engine's `--help` lacks MTP support. Saving is
+    /// still allowed; the link simply stays inert until an engine update.
+    #[serde(default)]
+    pub mtp_engine_supported: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -3200,6 +3274,7 @@ mod tests {
             mmproj_size_bytes: None,
             mmproj_sha256: None,
             mtp: false,
+            mtp_companion: None,
             group_id: None,
             is_default_variant: false,
             quant_quality: 100,

@@ -242,6 +242,7 @@ pub fn hf_spec(
         custom_metadata: Some(CustomModelMetadata::default()),
         id,
         mtp: false,
+        mtp_companion: None,
     }
 }
 
@@ -307,6 +308,7 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         mmproj_size_bytes: None,
         mmproj_sha256: None,
         mtp: false,
+        mtp_companion: None,
         // No curation pipeline for custom models — same treatment as quality_score: 0.
         task_scores: HashMap::new(),
         user_task_tags: vec![],
@@ -321,6 +323,7 @@ pub fn local_spec(path: &Path, size_bytes: u64, taken_ids: &[&str]) -> ModelSpec
         custom_metadata: Some(CustomModelMetadata {
             user_capabilities: Vec::new(),
             mtp_model_id: None,
+            mtp_file: None,
             architecture,
             mmproj_local_path: None,
         }),
@@ -337,6 +340,9 @@ pub struct CustomModelDraft {
     pub editing: bool,
     pub needs_download: bool,
     pub pending_mmproj: Option<std::path::PathBuf>,
+    /// Staged local draft GGUF, validated by the backend picker command.
+    pub pending_mtp_file: Option<crate::types::CustomMtpFile>,
+    pub pending_mtp_check: Option<crate::types::MtpLinkStatus>,
 }
 
 /// Validate and apply the editor's allowlisted metadata to a custom model.
@@ -441,7 +447,17 @@ pub fn apply_metadata_edit(spec: &mut ModelSpec, edit: &CustomModelEdit) -> Resu
         .custom_metadata
         .get_or_insert_with(CustomModelMetadata::default);
     metadata.user_capabilities = caps;
-    metadata.mtp_model_id = mtp_model_id;
+    if edit.mtp_use_file {
+        if metadata.mtp_file.is_none() {
+            return Err(Error::Download(
+                "Choose a draft file before linking it.".to_string(),
+            ));
+        }
+        metadata.mtp_model_id = None;
+    } else {
+        metadata.mtp_model_id = mtp_model_id;
+        metadata.mtp_file = None;
+    }
     Ok(())
 }
 
@@ -450,6 +466,53 @@ pub fn apply_metadata_edit(spec: &mut ModelSpec, edit: &CustomModelEdit) -> Resu
 pub fn validate_projector(path: &Path) -> Result<()> {
     validate_gguf(path)?;
     Ok(())
+}
+
+/// What the GGUF header says about a file's model family and vocabulary.
+/// Used only for custom draft-link checks; an official companion is trusted
+/// as curated data instead.
+pub fn fingerprint_gguf(path: &Path) -> Result<crate::types::ModelFingerprint> {
+    let meta = crate::gguf_meta::parse_local(path).map_err(|_| {
+        Error::Download("That file doesn't look like a usable GGUF model.".to_string())
+    })?;
+    Ok(crate::types::ModelFingerprint {
+        architecture: meta.architecture,
+        vocab_size: meta.vocab_size,
+        vocab_fingerprint: meta.vocab_fingerprint,
+    })
+}
+
+/// Compare a main model and a candidate draft using only header facts. A
+/// proven mismatch is rejected; matching facts still only earn `Verified`,
+/// which the UI labels experimental because the engine gate remains final.
+pub fn draft_compatibility(
+    main: &crate::types::ModelFingerprint,
+    draft: &crate::types::ModelFingerprint,
+) -> crate::types::MtpLinkStatus {
+    if let (Some(a), Some(b)) = (&main.architecture, &draft.architecture) {
+        if !a.eq_ignore_ascii_case(b) {
+            return crate::types::MtpLinkStatus::Incompatible;
+        }
+    }
+    if let (Some(am), Some(ad)) = (main.vocab_size, draft.vocab_size) {
+        if am != ad {
+            return crate::types::MtpLinkStatus::Incompatible;
+        }
+    }
+    if let (Some(am), Some(ad)) = (main.vocab_fingerprint, draft.vocab_fingerprint) {
+        if am != ad {
+            return crate::types::MtpLinkStatus::Incompatible;
+        }
+    }
+    let strong = main.architecture.is_some()
+        && main.architecture == draft.architecture
+        && main.vocab_fingerprint.is_some()
+        && main.vocab_fingerprint == draft.vocab_fingerprint;
+    if strong {
+        crate::types::MtpLinkStatus::Verified
+    } else {
+        crate::types::MtpLinkStatus::Warning
+    }
 }
 
 /// Check that `path` is a readable GGUF (magic bytes "GGUF") and return its
@@ -839,6 +902,101 @@ mod tests {
         assert_eq!(slug("___"), "model");
         assert_eq!(unique_id("m", &["custom-m", "custom-m-2"]), "custom-m-3");
     }
+
+    #[test]
+    fn draft_compatibility_rejects_proven_mismatches_and_warns_when_metadata_is_sparse() {
+        use crate::types::{ModelFingerprint, MtpLinkStatus};
+        let main = ModelFingerprint {
+            architecture: Some("qwen3".to_string()),
+            vocab_size: Some(100),
+            vocab_fingerprint: Some(42),
+        };
+        assert_eq!(draft_compatibility(&main, &main), MtpLinkStatus::Verified);
+        assert_eq!(
+            draft_compatibility(
+                &main,
+                &ModelFingerprint {
+                    architecture: Some("llama".to_string()),
+                    ..main.clone()
+                }
+            ),
+            MtpLinkStatus::Incompatible
+        );
+        assert_eq!(
+            draft_compatibility(
+                &main,
+                &ModelFingerprint {
+                    vocab_fingerprint: Some(7),
+                    ..main.clone()
+                }
+            ),
+            MtpLinkStatus::Incompatible
+        );
+        assert_eq!(
+            draft_compatibility(
+                &main,
+                &ModelFingerprint {
+                    architecture: Some("qwen3".to_string()),
+                    vocab_size: None,
+                    vocab_fingerprint: None,
+                }
+            ),
+            MtpLinkStatus::Warning
+        );
+    }
+
+    #[test]
+    fn a_file_link_is_only_preserved_when_selected_and_is_cleared_by_a_model_choice() {
+        let mut spec = hf_spec(
+            "o/r",
+            "main",
+            &hf_file("m-Q4_K_M.gguf", 10),
+            None,
+            &[],
+            None,
+        );
+        spec.custom_metadata
+            .get_or_insert_with(CustomModelMetadata::default)
+            .mtp_file = Some(crate::types::CustomMtpFile {
+            path: "/tmp/draft.gguf".to_string(),
+            file_name: "draft.gguf".to_string(),
+            architecture: Some("qwen3".to_string()),
+        });
+        let mut e = CustomModelEdit {
+            name: "My model".to_string(),
+            description: "A description".to_string(),
+            publisher: "Me".to_string(),
+            family: "Family".to_string(),
+            license: "MIT".to_string(),
+            release_date: None,
+            capability_tags: vec![],
+            task_tags: vec![],
+            mtp_model_id: None,
+            mtp_use_file: true,
+            vision: false,
+        };
+        apply_metadata_edit(&mut spec, &e).unwrap();
+        assert!(spec.custom_metadata.as_ref().unwrap().mtp_file.is_some());
+        assert!(spec
+            .custom_metadata
+            .as_ref()
+            .unwrap()
+            .mtp_model_id
+            .is_none());
+
+        e.mtp_use_file = false;
+        e.mtp_model_id = Some("other".to_string());
+        apply_metadata_edit(&mut spec, &e).unwrap();
+        assert_eq!(
+            spec.custom_metadata
+                .as_ref()
+                .unwrap()
+                .mtp_model_id
+                .as_deref(),
+            Some("other")
+        );
+        assert!(spec.custom_metadata.as_ref().unwrap().mtp_file.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -858,6 +1016,7 @@ mod metadata_edit_tests {
             capability_tags: vec!["reasoning".to_string(), "audio".to_string()],
             task_tags: vec![TaskType::Coding, TaskType::Writing],
             mtp_model_id: None,
+            mtp_use_file: false,
             vision: false,
         }
     }

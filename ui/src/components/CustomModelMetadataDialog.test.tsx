@@ -5,12 +5,13 @@ import "../i18n";
 import CustomModelMetadataDialog from "./CustomModelMetadataDialog";
 import type { CustomModelPrefill } from "../lib/types";
 
-const { saveCustomModel, attachCustomModelMmproj } = vi.hoisted(() => ({
+const { saveCustomModel, attachCustomModelMmproj, attachCustomModelMtpFile } = vi.hoisted(() => ({
   saveCustomModel: vi.fn().mockResolvedValue("custom-1"),
   attachCustomModelMmproj: vi.fn(),
+  attachCustomModelMtpFile: vi.fn(),
 }));
 vi.mock("../lib/api", () => ({
-  api: { saveCustomModel, attachCustomModelMmproj },
+  api: { saveCustomModel, attachCustomModelMmproj, attachCustomModelMtpFile },
 }));
 
 function prefill(overrides: Partial<CustomModelPrefill> = {}): CustomModelPrefill {
@@ -50,6 +51,7 @@ describe("CustomModelMetadataDialog", () => {
   beforeEach(() => {
     saveCustomModel.mockClear();
     attachCustomModelMmproj.mockClear();
+    attachCustomModelMtpFile.mockClear();
   });
 
   it("shows detected fields as read-only text and blocks vision without a projector", async () => {
@@ -84,5 +86,20 @@ describe("CustomModelMetadataDialog", () => {
     );
     await user.click(screen.getByRole("button", { name: /Add vision projector file/ }));
     expect(await screen.findByRole("checkbox", { name: "Understands images" })).toBeEnabled();
+  });
+
+  it("marks a linked draft as experimental and warns when the engine cannot use it", () => {
+    render(
+      <CustomModelMetadataDialog
+        prefill={prefill({
+          mtpEngineSupported: false,
+          editable: { ...prefill().editable, mtpModelId: "other-model" },
+        })}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/MTP support is experimental/)).toBeInTheDocument();
+    expect(screen.getByText(/current engine cannot use MTP/)).toBeInTheDocument();
   });
 });

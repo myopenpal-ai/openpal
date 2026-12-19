@@ -314,6 +314,7 @@ mod tests {
             mmproj_size_bytes: None,
             mmproj_sha256: None,
             mtp: false,
+            mtp_companion: None,
             group_id: None,
             is_default_variant: false,
             quant_quality: 100,

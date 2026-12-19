@@ -286,6 +286,55 @@ fn bundled_model_path(state: &AppState, name: &str) -> Option<std::path::PathBuf
     path.exists().then_some(path)
 }
 
+/// Resolve the external draft/MTP file for a model, if one is eligible and
+/// actually on disk. Official in-file MTP needs no file and returns `None`
+/// here (the caller arms self-drafting). Custom links are rechecked against
+/// the main model's header on every start; a missing or incompatible file
+/// simply disables MTP, never the main model.
+async fn resolve_mtp_draft_path(state: &AppState, spec: &ModelSpec) -> Option<std::path::PathBuf> {
+    if spec.mtp {
+        return None;
+    }
+    if let Some(companion) = &spec.mtp_companion {
+        let path = state.paths.models_dir.join(&companion.file_name);
+        return path.is_file().then_some(path);
+    }
+    let meta = spec.custom_metadata.as_ref()?;
+    let draft = if let Some(file) = &meta.mtp_file {
+        let path = std::path::PathBuf::from(&file.path);
+        path.is_file().then_some(path)?
+    } else if let Some(target_id) = &meta.mtp_model_id {
+        if target_id == &spec.id {
+            return None;
+        }
+        let target = match state.catalog.get(target_id) {
+            Some(target) => target.clone(),
+            None => state.custom.lock().await.get(target_id).cloned()?,
+        };
+        let path = model_file_path(state, &target);
+        path.is_file().then_some(path)?
+    } else {
+        return None;
+    };
+    let main = model_file_path(state, spec);
+    if !main.is_file() {
+        return None;
+    }
+    let main_fp = custom::fingerprint_gguf(&main).ok()?;
+    let draft_fp = custom::fingerprint_gguf(&draft).ok()?;
+    if custom::draft_compatibility(&main_fp, &draft_fp)
+        == openpal_core::types::MtpLinkStatus::Incompatible
+    {
+        tracing::warn!(
+            "custom draft model {} is incompatible with {}; starting without MTP",
+            draft.display(),
+            spec.id
+        );
+        return None;
+    }
+    Some(draft)
+}
+
 /// Where a vision model's multimodal projector lives once present — checking the
 /// writable models dir first, then the read-only pre-staged bundle. `None` for
 /// text-only models, and for a vision model whose projector isn't present yet
@@ -465,6 +514,20 @@ fn build_download_parts(models_dir: &std::path::Path, spec: &ModelSpec) -> Vec<D
             required: false,
         });
     }
+    // A companion MTP/draft file is optional just like a projector: the
+    // model runs without it. Skip it when the variant already has verified
+    // in-file MTP heads, since in-file self-drafting wins at start.
+    if !spec.mtp {
+        if let Some(companion) = &spec.mtp_companion {
+            parts.push(DownloadPart {
+                url: companion.url.clone(),
+                dest: models_dir.join(&companion.file_name),
+                expected_bytes: Some(companion.size_bytes),
+                expected_sha256: companion.sha256.clone(),
+                required: false,
+            });
+        }
+    }
     parts
 }
 
@@ -598,11 +661,18 @@ pub async fn download_model(
             // download. Vision is restored by downloading again, which
             // fast-skips the already-present shards.
             Err(e) if !part.required => {
-                tracing::warn!("projector download failed; model is usable text-only: {e}");
+                // Optional assets (projector, MTP companion) never fail the
+                // installation. Keep going: there may be another optional
+                // part after this one. The last part must still signal
+                // completion when it is the one that failed.
+                tracing::warn!(
+                    "optional asset {} failed; model remains usable without it: {e}",
+                    part.dest.display()
+                );
                 if is_last {
                     let _ = on_event.send(DownloadEvent::Finished);
                 }
-                break;
+                continue;
             }
             Err(e) => {
                 result = Err(e);
@@ -725,6 +795,9 @@ pub async fn delete_model(state: State<'_, AppState>, model_id: String) -> Resul
         }
         if let Some(name) = &spec.mmproj_file_name {
             files.push(state.paths.models_dir.join(name));
+        }
+        if let Some(companion) = &spec.mtp_companion {
+            files.push(state.paths.models_dir.join(&companion.file_name));
         }
         for file in files {
             for p in [file.clone(), file.with_extension("gguf.part")] {
@@ -1062,9 +1135,17 @@ pub async fn remove_interest_model(
     Ok(())
 }
 
-fn prefill_for(draft_id: &str, draft: &custom::CustomModelDraft) -> CustomModelPrefill {
+fn prefill_for(
+    draft_id: &str,
+    draft: &custom::CustomModelDraft,
+    mtp_engine_supported: bool,
+) -> CustomModelPrefill {
     let spec = &draft.spec;
     let meta = spec.custom_metadata.as_ref();
+    let mtp_file = draft
+        .pending_mtp_file
+        .as_ref()
+        .or_else(|| meta.and_then(|m| m.mtp_file.as_ref()));
     let mmproj = draft
         .pending_mmproj
         .as_deref()
@@ -1104,10 +1185,24 @@ fn prefill_for(draft_id: &str, draft: &custom::CustomModelDraft) -> CustomModelP
                 .unwrap_or_default(),
             task_tags: spec.user_task_tags.clone(),
             mtp_model_id: meta.and_then(|m| m.mtp_model_id.clone()),
+            mtp_use_file: mtp_file.is_some()
+                && (draft.pending_mtp_file.is_some()
+                    || meta.is_some_and(|m| m.mtp_model_id.is_none())),
             vision: spec.vision,
         },
         has_mmproj: mmproj.is_some(),
         mmproj_name: mmproj.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+        has_mtp_file: mtp_file.is_some(),
+        mtp_file_name: mtp_file.map(|f| f.file_name.clone()),
+        mtp_check: draft.pending_mtp_check,
+        mtp_engine_supported,
+    }
+}
+
+async fn current_engine_supports_mtp(state: &AppState) -> bool {
+    match state.paths.engine_binary() {
+        Some(binary) => probe_engine_mtp_support(&binary).await.self_draft,
+        None => false,
     }
 }
 
@@ -1166,10 +1261,12 @@ pub async fn preview_hf_custom_model(
             // only downloads from the create path.
             needs_download: false,
             pending_mmproj: None,
+            pending_mtp_file: None,
+            pending_mtp_check: None,
         };
         drop(custom_models);
         let id = new_draft_id();
-        let prefill = prefill_for(&id, &draft);
+        let prefill = prefill_for(&id, &draft, current_engine_supports_mtp(&state).await);
         state.custom_drafts.lock().await.insert(id, draft);
         return Ok(prefill);
     }
@@ -1219,9 +1316,11 @@ pub async fn preview_hf_custom_model(
         editing: false,
         needs_download: true,
         pending_mmproj: None,
+        pending_mtp_file: None,
+        pending_mtp_check: None,
     };
     let id = new_draft_id();
-    let prefill = prefill_for(&id, &draft);
+    let prefill = prefill_for(&id, &draft, current_engine_supports_mtp(&state).await);
     state.custom_drafts.lock().await.insert(id, draft);
     Ok(prefill)
 }
@@ -1264,10 +1363,12 @@ pub async fn pick_local_custom_model(
             editing: true,
             needs_download: false,
             pending_mmproj: None,
+            pending_mtp_file: None,
+            pending_mtp_check: None,
         };
         drop(custom_models);
         let id = new_draft_id();
-        let prefill = prefill_for(&id, &draft);
+        let prefill = prefill_for(&id, &draft, current_engine_supports_mtp(&state).await);
         state.custom_drafts.lock().await.insert(id, draft);
         return Ok(Some(prefill));
     }
@@ -1286,9 +1387,11 @@ pub async fn pick_local_custom_model(
         editing: false,
         needs_download: false,
         pending_mmproj: None,
+        pending_mtp_file: None,
+        pending_mtp_check: None,
     };
     let id = new_draft_id();
-    let prefill = prefill_for(&id, &draft);
+    let prefill = prefill_for(&id, &draft, current_engine_supports_mtp(&state).await);
     state.custom_drafts.lock().await.insert(id, draft);
     Ok(Some(prefill))
 }
@@ -1309,9 +1412,11 @@ pub async fn open_custom_model_editor(
         editing: true,
         needs_download: false,
         pending_mmproj: None,
+        pending_mtp_file: None,
+        pending_mtp_check: None,
     };
     let id = new_draft_id();
-    let prefill = prefill_for(&id, &draft);
+    let prefill = prefill_for(&id, &draft, current_engine_supports_mtp(&state).await);
     state.custom_drafts.lock().await.insert(id, draft);
     Ok(prefill)
 }
@@ -1344,12 +1449,98 @@ pub async fn attach_custom_model_mmproj(
     .await
     .map_err(internal)?
     .map_err(friendly)?;
+    let engine_supported = current_engine_supports_mtp(&state).await;
     let mut drafts = state.custom_drafts.lock().await;
     let draft = drafts
         .get_mut(&draft_id)
         .ok_or_else(|| "That metadata editor expired. Open it again.".to_string())?;
     draft.pending_mmproj = Some(path);
-    Ok(Some(prefill_for(&draft_id, draft)))
+    Ok(Some(prefill_for(&draft_id, draft, engine_supported)))
+}
+
+/// Attach (or replace) a local MTP/draft GGUF to a draft custom model. The
+/// picker result is validated here and staged server-side; raw paths never
+/// travel through the editable metadata DTO. Incompatible files are rejected
+/// immediately with the user-facing explanation.
+#[tauri::command]
+pub async fn attach_custom_model_mtp_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    draft_id: String,
+) -> Result<Option<CustomModelPrefill>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose an MTP or draft model file")
+        .add_filter("GGUF draft model", &["gguf"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(picked) = rx.await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(internal)?;
+    let staged = path.clone();
+    let (file, check) = tokio::task::spawn_blocking(move || {
+        custom::validate_gguf(&staged).map_err(friendly)?;
+        let fp = custom::fingerprint_gguf(&staged).map_err(friendly)?;
+        let file_name = staged
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "draft.gguf".to_string());
+        Ok::<_, String>((
+            openpal_core::types::CustomMtpFile {
+                path: staged.display().to_string(),
+                file_name,
+                architecture: fp.architecture.clone(),
+            },
+            fp,
+        ))
+    })
+    .await
+    .map_err(internal)??;
+    let main_path = {
+        let drafts = state.custom_drafts.lock().await;
+        let draft = drafts
+            .get(&draft_id)
+            .ok_or_else(|| "That metadata editor expired. Open it again.".to_string())?;
+        if let Some(local) = &draft.spec.local_path {
+            Some(local.clone())
+        } else {
+            Some(state.paths.models_dir.join(&draft.spec.file_name))
+        }
+    };
+    let status = match main_path.filter(|p| p.is_file()) {
+        Some(main) => {
+            let main_fp = tokio::task::spawn_blocking(move || custom::fingerprint_gguf(&main))
+                .await
+                .map_err(internal)?
+                .map_err(friendly)?;
+            let status = custom::draft_compatibility(&main_fp, &check);
+            if status == openpal_core::types::MtpLinkStatus::Incompatible {
+                return Err(
+                    "This file does not look compatible with the selected model.".to_string(),
+                );
+            }
+            status
+        }
+        None => openpal_core::types::MtpLinkStatus::Warning,
+    };
+    let engine_supported = current_engine_supports_mtp(&state).await;
+    let mut drafts = state.custom_drafts.lock().await;
+    let draft = drafts
+        .get_mut(&draft_id)
+        .ok_or_else(|| "That metadata editor expired. Open it again.".to_string())?;
+    draft.pending_mtp_file = Some(file);
+    draft.pending_mtp_check = Some(status);
+    // A picked file replaces any selected installed-model link.
+    if let Some(meta) = draft.spec.custom_metadata.as_mut() {
+        if meta.mtp_model_id.take().is_some() {
+            meta.mtp_file = None;
+        }
+    }
+    Ok(Some(prefill_for(&draft_id, draft, engine_supported)))
 }
 
 /// Save the editor's allowlisted metadata into the custom registry. Derived
@@ -1373,20 +1564,63 @@ pub async fn save_custom_model(
             .get_or_insert_with(CustomModelMetadata::default)
             .mmproj_local_path = Some(projector.display().to_string());
     }
-    if let Some(target) = edit
+    if edit.mtp_use_file {
+        if let Some(file) = &draft.pending_mtp_file {
+            spec.custom_metadata
+                .get_or_insert_with(CustomModelMetadata::default)
+                .mtp_file = Some(file.clone());
+        }
+    }
+    let main_path = spec
+        .local_path
+        .clone()
+        .unwrap_or_else(|| state.paths.models_dir.join(&spec.file_name));
+    let main_path = main_path.is_file().then_some(main_path);
+    let target_id = edit
         .mtp_model_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let custom_models = state.custom.lock().await;
-        let exists = target == spec.id
-            || state.catalog.all().iter().any(|m| m.id == target)
-            || custom_models.all().iter().any(|m| m.id == target);
-        if !exists {
-            return Err("That draft model isn't available on this Mac anymore.".to_string());
+        .filter(|s| !s.is_empty());
+    let draft_path = if edit.mtp_use_file {
+        let file = spec
+            .custom_metadata
+            .as_ref()
+            .and_then(|m| m.mtp_file.as_ref())
+            .ok_or_else(|| "Choose a draft file before linking it.".to_string())?;
+        let path = std::path::PathBuf::from(&file.path);
+        if !path.is_file() {
+            return Err("That draft file isn't available on this Mac anymore.".to_string());
         }
-        drop(custom_models);
+        Some(path)
+    } else if let Some(target) = target_id {
+        if target == spec.id {
+            return Err("A model can't be linked to itself as its draft model.".to_string());
+        }
+        let target_spec = if let Some(target_spec) = state.catalog.get(target) {
+            Some(target_spec.clone())
+        } else {
+            state.custom.lock().await.get(target).cloned()
+        }
+        .ok_or_else(|| "That draft model isn't available on this Mac anymore.".to_string())?;
+        let path = model_file_path(&state, &target_spec);
+        if !path.is_file() {
+            return Err("That draft model isn't downloaded yet.".to_string());
+        }
+        Some(path)
+    } else {
+        None
+    };
+    if let (Some(main), Some(draft_path)) = (main_path, draft_path) {
+        if std::fs::canonicalize(&main).ok() == std::fs::canonicalize(&draft_path).ok() {
+            return Err("A model can't be linked to its own file as its draft model.".to_string());
+        }
+        let main_fp = custom::fingerprint_gguf(&main).map_err(friendly)?;
+        let draft_fp = custom::fingerprint_gguf(&draft_path).map_err(friendly)?;
+        if custom::draft_compatibility(&main_fp, &draft_fp)
+            == openpal_core::types::MtpLinkStatus::Incompatible
+        {
+            return Err("This file does not look compatible with the selected model.".to_string());
+        }
     }
     custom::apply_metadata_edit(&mut spec, &edit).map_err(friendly)?;
     let id = spec.id.clone();
@@ -2104,18 +2338,34 @@ const MTP_DRAFT_N_MAX: u32 = 4;
 /// that lacks the string (an older binary, a help page that changed shape)
 /// reads as "not supported" — the flag must never reach a binary that would
 /// reject it.
-fn help_output_supports_mtp(help: &str) -> bool {
-    help.contains("draft-mtp")
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct EngineMtpSupport {
+    /// `--spec-type` accepts `draft-mtp` (in-file self-drafting).
+    self_draft: bool,
+    /// The same help also advertises the external draft model and its
+    /// offload control, so a companion/custom draft can be loaded safely.
+    companion: bool,
 }
 
-/// Probe the bundled engine binary for MTP self-drafting support, fresh on
-/// every `start_engine` call. The binary is re-resolved per start
-/// (`AppPaths::engine_binary()` → `resolve_current_engine`), and an in-app
-/// engine update can swap it mid-session without a restart — so this can
-/// never be cached at boot. Mirrors `gpu::detect_vulkan_gpu`'s
-/// `--list-devices` probe: best-effort, never allowed to break startup, any
-/// failure → `false` (MTP off, rather than a `--spec-type` rejection).
-async fn engine_supports_mtp(binary: &std::path::Path) -> bool {
+fn help_output_mtp_support(help: &str) -> EngineMtpSupport {
+    let self_draft = help.contains("draft-mtp");
+    let companion =
+        self_draft && help.contains("--spec-draft-model") && help.contains("--spec-draft-ngl");
+    EngineMtpSupport {
+        self_draft,
+        companion,
+    }
+}
+
+#[cfg(test)]
+fn help_output_supports_mtp(help: &str) -> bool {
+    help_output_mtp_support(help).self_draft
+}
+
+/// Probe the bundled engine binary for MTP support, fresh on every start (or
+/// editor open). The binary can be swapped by an in-app update mid-session,
+/// so this is never cached. Any failure reads as "unsupported".
+async fn probe_engine_mtp_support(binary: &std::path::Path) -> EngineMtpSupport {
     let binary = binary.to_path_buf();
     tokio::task::spawn_blocking(move || {
         std::process::Command::new(&binary)
@@ -2123,11 +2373,35 @@ async fn engine_supports_mtp(binary: &std::path::Path) -> bool {
             .arg("--help")
             .output()
             .ok()
-            .map(|out| help_output_supports_mtp(&String::from_utf8_lossy(&out.stdout)))
-            .unwrap_or(false)
+            .map(|out| {
+                let all = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                help_output_mtp_support(&all)
+            })
+            .unwrap_or_default()
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or_default()
+}
+
+/// Decide whether and how MTP is armed. In-file official heads win over an
+/// external draft (and need only self-draft support); an external draft needs
+/// the stricter companion support set. No supported mode always means off.
+fn plan_mtp_launch(
+    has_in_file_heads: bool,
+    draft_path: Option<std::path::PathBuf>,
+    support: EngineMtpSupport,
+) -> (bool, Option<std::path::PathBuf>) {
+    if has_in_file_heads {
+        return (support.self_draft, None);
+    }
+    match draft_path {
+        Some(path) if support.companion => (true, Some(path)),
+        _ => (false, None),
+    }
 }
 
 /// Assemble the llama-server extra args for an engine start, in the order
@@ -2146,6 +2420,7 @@ fn build_extra_args(
     disk_slow: bool,
     cpu_moe: bool,
     mtp_self_draft: bool,
+    mtp_draft_path: Option<&std::path::Path>,
 ) -> Vec<String> {
     let mut extra_args = spec_extra_args.to_vec();
     // When the user has turned "Show model thinking" off, suppress reasoning
@@ -2188,6 +2463,19 @@ fn build_extra_args(
         extra_args.push("draft-mtp".to_string());
         extra_args.push("--spec-draft-n-max".to_string());
         extra_args.push(MTP_DRAFT_N_MAX.to_string());
+        if let Some(path) = mtp_draft_path {
+            // `--spec-*` deliberately: the engine's MTP recovery stripper
+            // removes every `--spec-*` pair (including this path and the
+            // offload flag), so a fallback can never leave a draft model
+            // loaded behind. Offload is always zero: a companion/draft is
+            // outside the main model's memory plan, and wiring it into GPU
+            // residency on a disk-streamed model would recreate the OOM the
+            // main `-ngl 0` safety rule prevents.
+            extra_args.push("--spec-draft-model".to_string());
+            extra_args.push(path.to_string_lossy().into_owned());
+            extra_args.push("--spec-draft-ngl".to_string());
+            extra_args.push("0".to_string());
+        }
     }
     extra_args
 }
@@ -2244,20 +2532,24 @@ pub async fn start_engine(
     let disk_slow = selection::exceeds_ram(&spec, &state.hardware);
 
     let plan = gpu_plan(&state.hardware, &spec, settings.force_cpu, disk_slow);
-    // MTP self-drafting (speculative decoding with the model's own MTP
-    // heads) ships only when this entry is bench-verified (`spec.mtp`, see
-    // `ModelSpec::mtp`) AND the *current* engine binary supports it. The
-    // binary is resolved fresh per start, and an in-app update can swap it
-    // mid-session — so the probe runs here, per start, never cached at
-    // boot (mirror of `gpu::detect_vulkan_gpu`'s `--list-devices` probe).
-    // Conservative: any probe failure disables it.
-    let mtp_self_draft = spec.mtp && engine_supports_mtp(&binary).await;
+    // MTP is always gated by the current engine's help output. In-file
+    // official heads use self-drafting; an official companion or a validated
+    // custom link uses the external draft model. The probe is fresh per
+    // start because an in-app engine update can swap the binary mid-session.
+    let mtp_support = probe_engine_mtp_support(&binary).await;
+    let mtp_draft_path = if spec.mtp {
+        None
+    } else {
+        resolve_mtp_draft_path(&state, &spec).await
+    };
+    let (mtp_self_draft, mtp_draft_path) = plan_mtp_launch(spec.mtp, mtp_draft_path, mtp_support);
     let extra_args = build_extra_args(
         &spec.extra_args,
         settings.show_thinking,
         disk_slow,
         plan.cpu_moe,
         mtp_self_draft,
+        mtp_draft_path.as_deref(),
     );
     // Disk-streamed models pay for every byte of KV cache out of the same
     // tight memory budget their weights are already straining; keep it
@@ -8101,17 +8393,17 @@ mod tests {
         let spec_args = vec!["--some-catalog-flag".to_string()];
         // show_thinking on, not disk-slow, no cpu-moe: just the spec's args.
         assert_eq!(
-            build_extra_args(&spec_args, true, false, false, false),
+            build_extra_args(&spec_args, true, false, false, false, None),
             spec_args
         );
         // show_thinking off appends the reasoning budget after the spec's args.
         assert_eq!(
-            build_extra_args(&spec_args, false, false, false, false),
+            build_extra_args(&spec_args, false, false, false, false, None),
             vec!["--some-catalog-flag", "--reasoning-budget", "0",]
         );
         // The full disk-slow recipe (in order), then cpu-moe, then nothing.
         assert_eq!(
-            build_extra_args(&spec_args, false, true, true, false),
+            build_extra_args(&spec_args, false, true, true, false, None),
             vec![
                 "--some-catalog-flag",
                 "--reasoning-budget",
@@ -8137,7 +8429,7 @@ mod tests {
     /// the same rule the disk-slow flags rely on.
     #[test]
     fn build_extra_args_appends_mtp_self_drafting_last_when_enabled() {
-        let mut args = build_extra_args(&[], true, true, false, true);
+        let mut args = build_extra_args(&[], true, true, false, true, None);
         assert!(args.ends_with(&[
             "--spec-type".to_string(),
             "draft-mtp".to_string(),
@@ -8169,9 +8461,9 @@ mod tests {
     /// curated entry never does.
     #[test]
     fn build_extra_args_keys_off_mtp_self_draft_only() {
-        let mtp = build_extra_args(&[], true, false, false, true);
+        let mtp = build_extra_args(&[], true, false, false, true, None);
         assert!(mtp.windows(2).any(|w| w == ["--spec-type", "draft-mtp"]));
-        let plain = build_extra_args(&[], true, false, false, false);
+        let plain = build_extra_args(&[], true, false, false, false, None);
         assert_eq!(plain, Vec::<String>::new());
     }
 
@@ -8196,6 +8488,98 @@ usage: llama-server [options]\n\
         // Empty / garbage / failed-probe-shaped output — all false.
         assert!(!help_output_supports_mtp(""));
         assert!(!help_output_supports_mtp("garbage\n"));
+    }
+
+    #[test]
+    fn plan_mtp_launch_never_arms_without_engine_support() {
+        let old = EngineMtpSupport::default();
+        let draft = Some(std::path::PathBuf::from("/models/draft.gguf"));
+        assert_eq!(plan_mtp_launch(true, None, old), (false, None));
+        assert_eq!(plan_mtp_launch(false, draft.clone(), old), (false, None));
+
+        let self_only = EngineMtpSupport {
+            self_draft: true,
+            companion: false,
+        };
+        assert_eq!(plan_mtp_launch(true, None, self_only), (true, None));
+        assert_eq!(
+            plan_mtp_launch(false, draft.clone(), self_only),
+            (false, None)
+        );
+
+        let full = EngineMtpSupport {
+            self_draft: true,
+            companion: true,
+        };
+        assert_eq!(
+            plan_mtp_launch(false, draft.clone(), full),
+            (true, draft.clone())
+        );
+        // In-file wins over a companion/draft, and a missing draft is off.
+        assert_eq!(plan_mtp_launch(true, draft, full), (true, None));
+        assert_eq!(plan_mtp_launch(false, None, full), (false, None));
+    }
+
+    #[test]
+    fn build_extra_args_loads_an_external_draft_on_cpu() {
+        let path = std::path::Path::new("/models/draft.gguf");
+        let args = build_extra_args(&[], true, false, false, true, Some(path));
+        assert!(args.windows(2).any(|w| w == ["--spec-type", "draft-mtp"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--spec-draft-model", "/models/draft.gguf"]));
+        assert!(args.windows(2).any(|w| w == ["--spec-draft-ngl", "0"]));
+    }
+
+    #[test]
+    fn companion_support_requires_the_draft_model_and_offload_flags() {
+        let full = "\
+--spec-type none,draft-mtp\n\
+--spec-draft-model FNAME\n\
+--spec-draft-ngl N\n";
+        assert_eq!(
+            help_output_mtp_support(full),
+            EngineMtpSupport {
+                self_draft: true,
+                companion: true
+            }
+        );
+        let self_only = "--spec-type none,draft-mtp\n--spec-draft-n-max N\n";
+        assert_eq!(
+            help_output_mtp_support(self_only),
+            EngineMtpSupport {
+                self_draft: true,
+                companion: false
+            }
+        );
+    }
+
+    #[test]
+    fn companion_file_parts_are_optional_and_appended_after_shards() {
+        let mut s = spec(1000, vec![]);
+        s.mtp = false;
+        s.mtp_companion = Some(openpal_core::types::ModelCompanion {
+            url: "https://example.com/model-mtp.gguf".to_string(),
+            file_name: "model-mtp.gguf".to_string(),
+            size_bytes: 200,
+            sha256: Some("mtpsha".to_string()),
+        });
+        let parts = build_download_parts(std::path::Path::new("/models"), &s);
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].required);
+        assert!(!parts[1].required);
+        assert_eq!(
+            parts[1].dest,
+            std::path::PathBuf::from("/models/model-mtp.gguf")
+        );
+
+        s.mtp = true;
+        let parts = build_download_parts(std::path::Path::new("/models"), &s);
+        assert_eq!(
+            parts.len(),
+            1,
+            "in-file heads make the companion unnecessary"
+        );
     }
 
     fn spec(size_bytes: u64, extra_shards: Vec<openpal_core::types::ModelShard>) -> ModelSpec {
@@ -8233,6 +8617,7 @@ usage: llama-server [options]\n\
             mmproj_size_bytes: None,
             mmproj_sha256: None,
             mtp: false,
+            mtp_companion: None,
             group_id: None,
             is_default_variant: false,
             quant_quality: 100,

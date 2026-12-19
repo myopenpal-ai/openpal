@@ -221,6 +221,8 @@ export const api = {
     invoke<CustomModelPrefill>("open_custom_model_editor", { modelId }),
   attachCustomModelMmproj: (draftId: string) =>
     invoke<CustomModelPrefill | null>("attach_custom_model_mmproj", { draftId }),
+  attachCustomModelMtpFile: (draftId: string) =>
+    invoke<CustomModelPrefill | null>("attach_custom_model_mtp_file", { draftId }),
   saveCustomModel: (draftId: string, edit: CustomModelEdit) =>
     invoke<string>("save_custom_model", { draftId, edit }),
   // Custom models (Advanced settings)
