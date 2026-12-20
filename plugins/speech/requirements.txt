@@ -33,7 +33,7 @@ faster-whisper==1.2.1
 # longer decodes through PyAV at all (audio.py handles 16-bit PCM WAV and raw
 # PCM itself), so this is belt-and-braces — but do not raise it without running
 # `python -m pytest -m model` against real audio.
-av==18.1.1
+av==19.1.0
 
 # The dictation stream. `websockets` is also what the plugin's own tests use as
 # a client, so nothing extra is needed to exercise /ws/stream in CI.
