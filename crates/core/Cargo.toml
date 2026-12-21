@@ -115,10 +115,10 @@ libc = "0.2"
 # resolves here. A second features list there, even one meant to mirror
 # this, is how vendored OpenSSL could silently land on macOS too.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
