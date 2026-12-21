@@ -22,4 +22,18 @@ export default [
     },
     rules: jsxA11yWarnRules,
   },
+  {
+    // The app sources are covered by tsconfig.json, so they can be parsed by
+    // the native TypeScript 7.1 backend. `typescript` itself stays aliased to
+    // the TS 6 API because typescript-eslint's peer dependency rejects 7.x
+    // and the tsgo backend still needs classic TS 6.0 at runtime.
+    files: ["src/**/*.{ts,tsx}"],
+    languageOptions: {
+      parser: tsParser,
+      parserOptions: {
+        ecmaFeatures: { jsx: true },
+        projectService: { EXPERIMENTAL_backend: "tsgo" },
+      },
+    },
+  },
 ];
