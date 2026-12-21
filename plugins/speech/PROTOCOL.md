@@ -158,8 +158,9 @@ serving.
   array**: faster-whisper only reaches for PyAV when it is given a path or a
   file object, and PyAV is the dependency that keeps moving under us (PyAV 19
   removed `av.open(metadata_errors=…)`, which faster-whisper 1.2.1 still passes —
-  every dictation 500'd, OpenPal #186). `requirements.txt` also pins PyAV below
-  19 until faster-whisper ships its fix.
+  every dictation 500'd, OpenPal #186). `requirements.txt` pins PyAV to a
+  version faster-whisper supports, and the `-m model` CI test probes the real
+  decode path.
 - **Segmentation:** Silero VAD (`faster_whisper/assets/silero_vad_v6.onnx`, which
   ships inside the wheel — no extra download) on 32 ms frames, a 200 ms preroll,
   a `final` on every ~500 ms pause and at the latest every 12 s of continuous

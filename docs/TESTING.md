@@ -555,9 +555,10 @@ which downloads the `tiny` Whisper model and decodes audio through the real
 `speech` CI job runs it as its own step. It exists because a dependency set can
 import cleanly, pass every mocked test, and still 500 on every real request:
 PyAV 19 dropped `av.open(metadata_errors=…)` under faster-whisper 1.2.1, and
-dictation was broken for a release while CI was green (OpenPal #186). The test
-also fails outright if the pinned PyAV major ever moves past what
-faster-whisper calls, with a message naming the reason.
+dictation was broken for a release while CI was green (OpenPal #186). Its
+PyAV compatibility test calls faster-whisper's real `decode_audio` path, so an
+incompatible PyAV/faster-whisper pair fails with the decode error instead of a
+hard-coded major check.
 
 **A real, previously-undetected bug was found and fixed in this pass**:
 `plugins/speech/tests/test_server.py`'s `/speak` test stub predated four

@@ -65,14 +65,6 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
-    # PyAV 19 removed `av.open(metadata_errors=...)`, which faster-whisper
-    # 1.2.1 still passes (OpenPal #186). Keep Dependabot off >=19 until a
-    # faster-whisper release contains SYSTRAN/faster-whisper#1495; remove this
-    # rule together with that bump.
-    ignore:
-      - dependency-name: "av"
-        versions:
-          - ">=19"
 
   # GitHub Actions: bundled into one PR per week so the SHA pins in the
   # workflows stay bumpable in lockstep (docs/SECURITY_POSTURE.md). Action
