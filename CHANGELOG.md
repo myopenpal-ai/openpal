@@ -15,6 +15,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 
 
 
+
 - Mandatory password encryption: Standard Notes-style per-conversation keys sealed under a password-derived root, a mandatory first-run password on every onboarding path (portable included), and an id-preserving, in-place migration for existing installs.
 - Open the app at launch from the OS keychain without a password: on installed desktop builds a password-protected install unlocks straight in (the OS keychain stands in for the typed password), portable builds still prompt, and a keychain failure always falls back to the password gate.
 - Block the app and engine on unsafe published versions: a manifest-declared minimum supported version and blocked-version list turn the voluntary update dialog into a blocking, non-dismissable gate until a safe version is installed; an unsafe active engine build blocks chat and model usage until the engine is updated.
@@ -39,6 +40,7 @@ exactly as [docs/RELEASING.md](docs/RELEASING.md) defines it: `fix` → patch,
 - Added a persistent Hugging Face interest list and a prefilled custom-model metadata editor shared by downloads, local GGUF imports, and Customs editing.
 - Automatic MTP companion downloads and custom draft-model links
 - Refresh the Hugging Face browser with a dense table, filters, keyboard navigation, paste-a-repo opening, compact model pages, lazy READMEs, and a reachable interest panel.
+- prepare PyAV 19 upgrade for faster-whisper fix
 
 ## [0.2.0] - 2026-11-16
 

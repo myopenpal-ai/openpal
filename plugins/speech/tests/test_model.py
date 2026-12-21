@@ -37,14 +37,19 @@ def cfg(tmp_path_factory):
     return Config(data_dir=str(tmp_path_factory.mktemp("speech-model")), whisper_model="tiny")
 
 
-def test_av_pin_still_supports_faster_whisper(cfg):
-    av = pytest.importorskip("av")
-    major = int(av.__version__.split(".")[0])
-    assert major < 19, (
-        f"PyAV {av.__version__} removed av.open(metadata_errors=...), which "
-        "faster-whisper 1.2.1 still passes — dictation would 500 (OpenPal #186). "
-        "Raise requirements.txt's pin only once faster-whisper ships the fix."
-    )
+def test_faster_whisper_can_decode_audio_with_pinned_av(tmp_path):
+    """Probe the real faster-whisper -> PyAV decode path.
+
+    PyAV 19 removed `av.open(metadata_errors=...)`, which faster-whisper 1.2.1
+    still passed, so every real decode raised `TypeError` (OpenPal #186). Call
+    `decode_audio` directly instead of hard-coding a PyAV major: as soon as a
+    faster-whisper release supports the pinned PyAV, this passes again.
+    """
+    fw_audio = pytest.importorskip("faster_whisper.audio")
+    probe = tmp_path / "probe.wav"
+    probe.write_bytes(_silent_wav(seconds=0.1))
+    decoded = fw_audio.decode_audio(str(probe))
+    assert decoded.size > 0
 
 
 def test_whole_file_transcription_never_touches_pyav(cfg, monkeypatch):

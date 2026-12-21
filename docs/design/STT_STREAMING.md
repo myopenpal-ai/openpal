@@ -17,9 +17,9 @@ auto-merged `routine-pip` dependency group is what bumped it. See OpenPal #186.
 
 The fix and the feature are one change: audio now arrives as **numpy arrays**
 (never a path or file object, so PyAV is out of the dictation path entirely),
-`av` is pinned at `18.1.1` until faster-whisper ships the fix, setup decodes one
-second of audio to prove the install works, and a `-m model` CI test decodes real
-audio so the next bad bump fails a gate instead of the user's microphone.
+`av` moves only together with a faster-whisper that supports it, setup decodes
+one second of audio to prove the install works, and a `-m model` CI test decodes
+real audio so the next bad bump fails a gate instead of the user's microphone.
 
 ## Shape
 

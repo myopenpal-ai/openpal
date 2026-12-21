@@ -17,23 +17,19 @@
 # Instead setup_plugin.py downloads the official prebuilt Piper *binary* (the
 # same "vendored executable" approach OpenPal uses for llama-server) and a voice
 # model, and service.py runs Piper as a subprocess. So there is no TTS pip dep.
-faster-whisper==1.2.1
+faster-whisper==1.2.1  # TODO: bump to the first release containing SYSTRAN/faster-whisper#1495
 
-# PyAV is pinned BELOW 19 on purpose, and it must still come from a WHEEL —
-# never a source build (PyAV from source links the *system* FFmpeg via clang;
-# Homebrew FFmpeg 8 dropped symbols PyAV 12 needs, so a source build fails).
+# PyAV must come from a WHEEL — never a source build (PyAV from source links the
+# *system* FFmpeg via clang; Homebrew FFmpeg 8 dropped symbols PyAV 12 needs, so
+# a source build fails).
 #
-# Why <19: PyAV 19.0.0 removed `av.open(metadata_errors=...)`, which
-# faster-whisper 1.2.1 still passes — so every call raised
-# `TypeError: open() got an unexpected keyword argument 'metadata_errors'` and
-# the composer mic answered 500 (OpenPal #186). Upstream's fix
-# (SYSTRAN/faster-whisper#1495) is merged but unreleased, so the pin is the fix
-# until a faster-whisper release contains it. 18.1.1 is the last 18.x and ships
-# cp311-abi3 wheels for every platform we build for. The dictation path no
-# longer decodes through PyAV at all (audio.py handles 16-bit PCM WAV and raw
-# PCM itself), so this is belt-and-braces — but do not raise it without running
-# `python -m pytest -m model` against real audio.
-av==18.1.1
+# Keep PyAV compatible with faster-whisper: PyAV 19 removed
+# `av.open(metadata_errors=...)`, which faster-whisper 1.2.1 passed and broke
+# every decode with `TypeError: open() got an unexpected keyword argument
+# 'metadata_errors'` (OpenPal #186). The dictation path itself passes numpy
+# arrays, not paths, so audio.py never touches PyAV; the `-m model` test probes
+# faster-whisper's real decode path so an incompatible pair still fails CI.
+av==19.1.0
 
 # The dictation stream. `websockets` is also what the plugin's own tests use as
 # a client, so nothing extra is needed to exercise /ws/stream in CI.
