@@ -41,7 +41,7 @@ rand = "0.10"
 # across the workspace, so this crate already inherits whichever variant
 # resolves there. A second features list here, even one meant to mirror it,
 # is how vendored OpenSSL could silently land on macOS too.
-rusqlite = "0.43.0"
+rusqlite = { workspace = true }
 # Dictation is a WebSocket (plugins/speech/PROTOCOL.md): raw PCM up, JSON events
 # down. reqwest cannot speak WS, and the async client needs a Sink/Stream, which
 # is `futures-util` (already in the lock through openpal-core) — so this adds one

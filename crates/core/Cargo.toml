@@ -77,7 +77,7 @@ axum = "0.8"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 # Remote Access: LAN discovery (`_openpal._tcp.local.`). Pure Rust, no system
 # Bonjour/Avahi dependency — works the same whether or not the OS has one.
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 # Remote Access: direct dependency (not just transitive, via `reqwest`) so
 # `gateway.rs` can explicitly install the process-wide `ring` crypto
 # provider before serving TLS — `axum-server`'s `tls-rustls-no-provider`
@@ -115,10 +115,10 @@ libc = "0.2"
 # resolves here. A second features list there, even one meant to mirror
 # this, is how vendored OpenSSL could silently land on macOS too.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

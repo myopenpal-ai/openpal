@@ -18,6 +18,12 @@ tracing = "0.1"
 base64 = "0.23"
 regex = "1"
 axum = "0.8"
+# SQLite/SQLCipher. One version for the whole workspace: Dependabot updating
+# only one of the two target-specific declarations in crates/core left
+# rusqlite 0.43 and 0.44 resolving together, which Cargo rejects because both
+# libsqlite3-sys versions link the native `sqlite3` library. Features stay at
+# the use site, so target-specific builds keep their own SQLCipher variants.
+rusqlite = "0.44.0"
 
 [profile.release]
 lto = true
