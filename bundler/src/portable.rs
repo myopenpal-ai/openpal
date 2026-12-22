@@ -50,14 +50,15 @@ pub fn run(
     };
 
     // 1. Engine for this target (staged into crates/app/resources/llama). Reuse
-    //    only an engine staged for THIS target — the engine dir is shared, so a
-    //    leftover same-OS different-arch/backend engine must not be packaged.
-    //    `engine_tag` is "latest" for local dev, but in CI it is the tag the
-    //    workflow's `prepare` job resolved (via `resolve-engine-tag`), so the
-    //    per-target engine cache (keyed on it) is hit exactly when it should be.
-    if fetch::is_staged_for(target) {
+    //    only an engine staged for THIS target and concrete tag — the engine
+    //    dir is shared, so a leftover same-OS different-arch/backend engine, or
+    //    the same target at another tag after a fallback-pin change, must not
+    //    be packaged. `engine_tag` is "latest" for local dev, but in CI it is
+    //    the tag carried by this matrix entry, so the per-target engine cache
+    //    (keyed on target + tag) is hit exactly when it should be.
+    if fetch::is_staged_for_tag(target, engine_tag) {
         println!(
-            "Engine for {target} already staged in {} — reusing it.",
+            "Engine for {target} ({engine_tag}) already staged in {} — reusing it.",
             paths::engine_dir().display()
         );
     } else {

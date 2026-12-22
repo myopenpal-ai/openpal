@@ -19,13 +19,17 @@
 //!   cargo run -p openpal-bundler -- manifest --tag v0.2.0 --full-dir target/release/bundle   # macOS Full SKU (installed app) leg
 //!   cargo run -p openpal-bundler -- engine-manifest --target macos-arm64
 //!   cargo run -p openpal-bundler -- resolve-engine-tag
+//!   cargo run -p openpal-bundler -- resolve-engine-tags --targets macos-arm64,macos-x64
+//!   cargo run -p openpal-bundler -- engine-feed-plan --targets macos-arm64,macos-x64
 //!   cargo run -p openpal-bundler -- smoke --target macos-arm64 --artifact target/portable/OpenPal-portable-macos-arm64.zip --manifest latest.json --tag v0.2.0
 //!   cargo run -p openpal-bundler -- feed-check --feed-url https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json
 //!   cargo run -p openpal-bundler -- feed-check --manifest target/latest.json
 
 mod build;
 mod doctor;
+mod engine_feed;
 mod engine_manifest;
+mod engine_tags;
 mod feed_check;
 mod fetch;
 mod icon;
@@ -119,9 +123,9 @@ enum Command {
         #[arg(long, default_value = "macos-arm64")]
         target: String,
         /// llama.cpp release tag to build against, e.g. "b10621". Defaults to
-        /// the latest release. CI resolves this in the workflow's `prepare`
-        /// job (`resolve-engine-tag`) and passes it here so the bundle uses
-        /// exactly the tag the per-target engine cache was keyed on.
+        /// the latest release. CI resolves this per target in the workflow's
+        /// `prepare` job (`resolve-engine-tags`) and passes the matrix entry's
+        /// tag here so the bundle uses exactly what the cache was keyed on.
         #[arg(long, default_value = "latest")]
         engine_tag: String,
         /// Build a debug bundle (much faster, for testing the pipeline).
@@ -217,6 +221,29 @@ enum Command {
         #[arg(long, default_value = "latest")]
         tag: String,
     },
+    /// Resolve one concrete llama.cpp tag per requested target from a single
+    /// upstream release snapshot. Under `latest`, a target with no upstream
+    /// asset uses its checked-in fallback pin; an explicit tag stays strict.
+    /// Prints machine-readable JSON for the release workflows.
+    ResolveEngineTags {
+        /// llama.cpp release reference to resolve, e.g. "latest" or "b10621".
+        #[arg(long, default_value = "latest")]
+        tag: String,
+        /// Comma-separated Portable targets (or repeat the flag).
+        #[arg(long, value_delimiter = ',', required = true)]
+        targets: Vec<String>,
+    },
+    /// Resolve engine tags and compare them with the rolling `engine-latest`
+    /// manifest. Prints a JSON plan whose actions tell the feed workflows
+    /// which targets to publish and which pinned entries are already current.
+    EngineFeedPlan {
+        /// llama.cpp release reference to resolve, e.g. "latest" or "b10621".
+        #[arg(long, default_value = "latest")]
+        tag: String,
+        /// Comma-separated Portable targets (or repeat the flag).
+        #[arg(long, value_delimiter = ',', required = true)]
+        targets: Vec<String>,
+    },
     /// Smoke-test an assembled Portable bundle for one target: the cut's
     /// `latest.json` (from the draft release) must carry our target whose
     /// SHA-256 and minisign signature (verified against
@@ -237,6 +264,10 @@ enum Command {
         /// The release tag, e.g. "v0.2.0" (`github.ref_name`).
         #[arg(long)]
         tag: String,
+        /// Engine tag expected in the packaged `engine-version.json` (the
+        /// per-target tag resolved before the build).
+        #[arg(long)]
+        engine_tag: Option<String>,
     },
     /// Fail unless the app update feed has the shape both SKUs need: a
     /// Portable block, and a Full `platforms` entry for every target (default:
@@ -351,12 +382,18 @@ fn main() -> anyhow::Result<()> {
             println!("{resolved}");
             Ok(())
         }
+        Command::ResolveEngineTags { tag, targets } => {
+            let (report, _resolved) = engine_tags::resolve_targets(&tag, &targets)?;
+            engine_tags::print_report(&report)
+        }
+        Command::EngineFeedPlan { tag, targets } => engine_feed::run(&tag, &targets),
         Command::Smoke {
             target,
             artifact,
             manifest,
             tag,
-        } => smoke::run(&target, &artifact, &manifest, &tag),
+            engine_tag,
+        } => smoke::run(&target, &artifact, &manifest, &tag, engine_tag.as_deref()),
         Command::FeedCheck {
             feed_url,
             manifest,

@@ -5,8 +5,10 @@
 # uploads the result.
 #
 # Per-merge cost controls (see the llama.cpp release-philosophy epic):
-# - `prepare` resolves the llama.cpp engine tag once and computes the target
-#   matrix from the tag kind: a `b*` nightly builds a slim canary subset
+# - `prepare` computes the target matrix from the tag kind, then resolves one
+#   llama.cpp engine tag per selected target from a single upstream release
+#   snapshot (checked-in fallback pins cover a target upstream dropped): a
+#   `b*` nightly builds a slim canary subset
 #   (default `ubuntu-vulkan-x64` + `win-vulkan-x64` — the two cheapest legs
 #   that still cover both desktop OS families; overridable via the
 #   `NIGHTLY_CANARY_TARGETS` repo variable), while `v*` and `workflow_dispatch`
@@ -26,8 +28,9 @@
 # - the UI is compiled once per run (`ui` job → shared `ui-dist` artifact);
 #   matrix jobs restore it and `tauri.portable.conf.json` disables the
 #   per-target `beforeBuildCommand`.
-# - the per-target engine download is cached keyed on target + the *resolved*
-#   engine tag (from `prepare`), so repeat runs for the same tag hit the cache.
+# - the per-target engine download is cached keyed on target + the target's
+#   *resolved* engine tag (carried in its matrix entry), so repeat runs for the
+#   same tag hit the cache and a fallback-pin change is a deliberate miss.
 # - the Rust toolchain is pinned to an explicit version through the action's
 #   `toolchain` input, and the action itself is pinned to a commit on its
 #   `master` history. Both halves matter. `Swatinem/rust-cache` folds the rustc
@@ -142,16 +145,16 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # Compute what this run builds. One cheap job decides the matrix from the
+  # Compute what this run builds. One cheap job decides the targets from the
   # ref (canary subset for `b*` nightlies, the full stable set for `v*`, a
-  # branch or a `main` warm run) and resolves the llama.cpp engine tag once, so
-  # every matrix job keys its engine cache on the same resolved tag.
+  # branch or a `main` warm run) and resolves one llama.cpp engine tag per
+  # target from a single upstream release snapshot. Each matrix entry carries
+  # its own tag, so its engine cache and build always agree.
   prepare:
-    name: prepare matrix + engine tag
+    name: prepare matrix + engine tags
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
-      engine_tag: ${{ steps.engine.outputs.tag }}
       kind: ${{ steps.matrix.outputs.kind }}
       warm: ${{ steps.matrix.outputs.warm }}
     steps:
@@ -178,19 +181,7 @@ jobs:
           # A `b*` nightly tag's entry can never be read back (header note).
           save-if: ${{ !startsWith(github.ref, 'refs/tags/b') }}
 
-      # Resolve "latest" → concrete build tag once, following llama.cpp's
-      # nightly pointer release. The resolved tag (never the literal "latest")
-      # is the cache key the matrix jobs below hit, so it must be resolved
-      # exactly once, up front — resolving per-job would let the key drift.
-      - name: Resolve llama.cpp engine tag
-        id: engine
-        run: |
-          set -euo pipefail
-          tag="$(cargo run -p openpal-bundler -- resolve-engine-tag)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Resolved engine tag: $tag"
-
-      - name: Compute target matrix
+      - name: Compute target matrix + resolve engine tags
         id: matrix
         env:
           REF: ${{ github.ref }}
@@ -247,22 +238,49 @@ jobs:
             targets="${NIGHTLY_CANARY:-ubuntu-vulkan-x64,win-vulkan-x64}"
           fi
 
-          entries=""
+          targets_csv=""
           IFS=,
           for t in $targets; do
             # Tolerate spaces/hanging commas in NIGHTLY_CANARY_TARGETS
             # (e.g. "ubuntu-vulkan-x64, win-vulkan-x64").
             t="${t//[[:space:]]/}"
             [ -n "$t" ] || continue
-            os="$(os_for "$t")" || {
+            os_for "$t" >/dev/null || {
               echo "::error::unknown target \"$t\" (from NIGHTLY_CANARY_TARGETS or STABLE_TARGETS) — known targets: macos-arm64, macos-x64, win-vulkan-x64, ubuntu-vulkan-x64, ubuntu-vulkan-arm64"
               exit 1
             }
-            crt=""
-            [ "$t" = "win-vulkan-x64" ] && crt=',"crt_static":true'
-            entries="${entries}{\"name\":\"$t\",\"os\":\"$os\",\"target\":\"$t\"$crt},"
+            targets_csv="${targets_csv:+$targets_csv,}$t"
           done
           unset IFS
+          [ -n "$targets_csv" ] || {
+            echo "::error::target list is empty — check NIGHTLY_CANARY_TARGETS / STABLE_TARGETS"
+            exit 1
+          }
+
+          # One upstream snapshot, one tag per target. A target missing from
+          # latest uses its checked-in fallback pin; the workflow never invents
+          # or scrapes an older tag. Resolving once here keeps every matrix leg
+          # and its cache key on the same result.
+          resolved="$(cargo run -p openpal-bundler -- resolve-engine-tags --targets "$targets_csv")"
+          printf '%s' "$resolved" | bash scripts/report-engine-fallbacks.sh
+
+          entries=""
+          while IFS=$'\t' read -r t tag; do
+            os="$(os_for "$t")"
+            crt_static=false
+            [ "$t" = "win-vulkan-x64" ] && crt_static=true
+            entry="$(
+              jq -cn \
+                --arg name "$t" \
+                --arg os "$os" \
+                --arg target "$t" \
+                --arg engine_tag "$tag" \
+                --argjson crt_static "$crt_static" \
+                '{name: $name, os: $os, target: $target, engine_tag: $engine_tag}
+                 + (if $crt_static then {crt_static: true} else {} end)'
+            )"
+            entries="${entries}${entry},"
+          done < <(jq -r '.targets[] | [.target, .tag] | @tsv' <<<"$resolved")
 
           matrix="[${entries%,}]"
           {
@@ -444,18 +462,19 @@ jobs:
           if [ -z "$exe" ]; then echo "msedgewebview2.exe not found in cab"; exit 1; fi
           echo "WEBVIEW2_DIR=$(dirname "$exe")" >> "$GITHUB_ENV"
 
-      # Engine cache: keyed on the target plus the tag `prepare` resolved. A hit
-      # hands this job a fully-staged engine (its engine-version.json matches the
-      # target), so the bundler's own "already staged for this target" fast path
-      # skips the GB-scale download; an engine bump is a deliberate one-time miss.
-      # On `main` this is also what makes the tag's engine restore a hit: same
-      # key, default-branch scope (header note).
+      # Engine cache: keyed on the target plus that target's resolved tag from
+      # the matrix. A hit hands this job a fully-staged engine (its
+      # engine-version.json matches the target), so the bundler's own "already
+      # staged for this target" fast path skips the GB-scale download; an engine
+      # bump or fallback-pin change is a deliberate one-time miss. On `main`
+      # this is also what makes the tag's engine restore a hit: same key,
+      # default-branch scope (header note).
       - name: Restore engine cache (per target + resolved tag)
         if: steps.warm.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/app/resources/llama
-          key: portable-engine-${{ matrix.target }}-${{ needs.prepare.outputs.engine_tag }}
+          key: portable-engine-${{ matrix.target }}-${{ matrix.engine_tag }}
 
       # The UI was built once in the `ui` job; drop its `dist/` in place so the
       # Tauri build finds it and skips its own beforeBuildCommand entirely.
@@ -484,8 +503,8 @@ jobs:
 
       # Inputs are passed through the environment (not interpolated into the
       # script body) so a crafted dispatch input can't inject shell commands.
-      # The engine tag comes from `prepare` (never re-resolved here), so the
-      # bundle matches the engine cache key exactly.
+      # The engine tag comes from this matrix entry (never re-resolved here),
+      # so the bundle matches the engine cache key exactly.
       - name: Build Portable distribution
         if: steps.warm.outputs.cache-hit != 'true'
         shell: bash
@@ -493,7 +512,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           ACCEPT_LICENSE: ${{ inputs.accept_license }}
           TARGET: ${{ matrix.target }}
-          ENGINE_TAG: ${{ needs.prepare.outputs.engine_tag }}
+          ENGINE_TAG: ${{ matrix.engine_tag }}
         run: |
           set -euo pipefail
           FLAGS=""
@@ -697,17 +716,20 @@ jobs:
         shell: bash
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TARGET: ${{ matrix.target }}
+          ENGINE_TAG: ${{ matrix.engine_tag }}
         run: |
           set -euo pipefail
-          artifact="$(find target/smoke -maxdepth 1 -name 'OpenPal-portable-${{ matrix.target }}.*' 2>/dev/null | head -1)"
+          artifact="$(find target/smoke -maxdepth 1 -name "OpenPal-portable-${TARGET}.*" 2>/dev/null | head -1)"
           if [ -z "$artifact" ]; then
-            echo "no bundle artifact found in target/smoke for ${{ matrix.target }}"; exit 1
+            echo "no bundle artifact found in target/smoke for ${TARGET}"; exit 1
           fi
           cargo run -p openpal-bundler -- smoke \
-            --target "${{ matrix.target }}" \
+            --target "$TARGET" \
             --artifact "$artifact" \
             --manifest target/smoke/latest.json \
-            --tag "${{ github.ref_name }}"
+            --tag "${{ github.ref_name }}" \
+            --engine-tag "$ENGINE_TAG"
 
   # Only when every smoke leg passed: tell the human to promote. This is the
   # only place the promote instruction is emitted — the soft-launch gate stays

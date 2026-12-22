@@ -31,7 +31,13 @@ use minisign_verify::{PublicKey, Signature};
 
 use crate::{fetch, manifest};
 
-pub fn run(target: &str, artifact: &Path, manifest_path: &Path, tag: &str) -> anyhow::Result<()> {
+pub fn run(
+    target: &str,
+    artifact: &Path,
+    manifest_path: &Path,
+    tag: &str,
+    expected_engine_tag: Option<&str>,
+) -> anyhow::Result<()> {
     if !fetch::host_can_run(target) {
         bail!(
             "{target} can't be smoke-tested on this host ({}/{}) — each smoke leg must run on a matching native runner",
@@ -118,11 +124,38 @@ pub fn run(target: &str, artifact: &Path, manifest_path: &Path, tag: &str) -> an
             "no `{server_name}` found inside the unpacked {target} bundle — the engine is missing"
         )
     })?;
+    if let Some(expected_tag) = expected_engine_tag {
+        verify_packaged_engine(&work, target, expected_tag)?;
+        println!("✓ bundled engine records {expected_tag} for {target}");
+    }
     fetch::smoke_test(&engine)?;
     println!("✓ engine responds: {}", engine.display());
 
     fs::remove_dir_all(&work).ok();
     println!("✓ {target} smoke passed");
+    Ok(())
+}
+
+/// Assert the packaged engine metadata names the target and tag the matrix
+/// resolved, so a cache or workflow wiring mistake cannot pass smoke merely
+/// because some runnable llama-server happened to be inside the bundle.
+fn verify_packaged_engine(work: &Path, target: &str, expected_tag: &str) -> anyhow::Result<()> {
+    let path = find_file(work, &|p| {
+        p.file_name().and_then(|n| n.to_str()) == Some("engine-version.json")
+    })
+    .ok_or_else(|| anyhow!("no engine-version.json found in the unpacked {target} bundle"))?;
+    let raw =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let metadata: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    let actual_tag = metadata["tag"].as_str().unwrap_or("");
+    let actual_target = metadata["target"].as_str().unwrap_or("");
+    if actual_tag != expected_tag || actual_target != target {
+        bail!(
+            "packaged engine metadata says tag \"{actual_tag}\" for target \"{actual_target}\", \
+             but this matrix leg resolved {expected_tag} for {target}"
+        );
+    }
     Ok(())
 }
 
@@ -314,6 +347,23 @@ mod tests {
         assert_eq!(semver_core("v0.2.0+b123"), "0.2.0");
         assert_eq!(semver_core("0.2.0-rc.1"), "0.2.0");
         assert_eq!(semver_core(""), "");
+    }
+
+    #[test]
+    fn packaged_engine_metadata_must_match_target_and_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("engine-version.json"),
+            r#"{"tag":"b13171","target":"macos-x64"}"#,
+        )
+        .unwrap();
+        assert!(verify_packaged_engine(tmp.path(), "macos-x64", "b13171").is_ok());
+        let wrong_tag = verify_packaged_engine(tmp.path(), "macos-x64", "b13636")
+            .unwrap_err()
+            .to_string();
+        assert!(wrong_tag.contains("b13171"), "{wrong_tag}");
+        assert!(wrong_tag.contains("b13636"), "{wrong_tag}");
+        assert!(verify_packaged_engine(tmp.path(), "macos-arm64", "b13171").is_err());
     }
 
     #[test]

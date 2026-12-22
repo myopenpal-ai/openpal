@@ -477,14 +477,15 @@ nightly) has already waited for this run to start and went green on that, so
 the tag-pushing run being green is the proof the cascade happened — a tag that
 missed its build fails there, red, naming the run. The tag-triggered run:
 
-1. `prepare` resolves the llama.cpp engine tag once and computes the target
-   matrix (canary subset for `b*`, all five targets for `v*`) — every leg runs
-   on a GitHub-hosted image, so `macos-arm64` is in by default; a
+1. `prepare` computes the target matrix (canary subset for `b*`, all five
+   targets for `v*`) and resolves one llama.cpp engine tag per selected target
+   from a single upstream release snapshot. `macos-arm64` is in by default; a
    `STABLE_TARGETS` repo variable can trim a deliberate exception, and
-   `prepare` warns if that override drops `macos-arm64`. A single `ui` job
-   compiles the frontend once for every target.
+   `prepare` warns if that override drops it. A single `ui` job compiles the
+   frontend once for every target.
 2. The matrix `build` jobs assemble each bundle (restoring the shared UI and
-   the per-target engine cache keyed on the resolved tag).
+   each target's engine cache keyed on that matrix entry's target and engine
+   tag).
 3. `publish` (this track is `v*`, so `--kind stable`) signs every artifact and
    assembles a **draft** release with them and `latest.json` — deliberately
    inert until a human promotes it (`/releases/latest` never resolves to a
@@ -492,7 +493,62 @@ missed its build fails there, red, naming the run. The tag-triggered run:
 4. The per-target `smoke` matrix downloads each shipped bundle from the draft
    and verifies it end to end: the cut's version in `latest.json`, the
    artifact's SHA-256 and updater signature, the version the bundle itself
-   reports, and that the packaged engine executes.
+   reports, that its `engine-version.json` matches the matrix's target and
+   engine tag, and that the packaged engine executes.
+
+#### Per-target llama.cpp fallback pins
+
+The five Portable targets are one shipping contract, but llama.cpp can drop a
+target's binary without dropping the target from OpenPal. The release
+workflows therefore resolve one engine tag **per target** from one upstream
+release snapshot: targets with an asset use the concrete latest tag, while a
+target missing from that release uses a deliberate pin in
+[`bundler/engine-fallbacks.json`](../bundler/engine-fallbacks.json). The file
+currently pins `macos-x64` to `b13171`, the last llama.cpp release carrying
+`llama-b13171-bin-macos-x64.tar.gz`. The fallback is not auto-discovered and
+does not change the five-target manifest, LTS prerequisites, or feed-health
+checks.
+
+- **Release builds:** `portable.yml` puts the chosen tag in each matrix entry;
+  the cache key, `portable --engine-tag`, and `smoke --engine-tag` all use that
+  entry. Every fallback is logged as an Actions warning and in the step summary
+  with the target, the latest tag lacking its asset, and the pin used.
+- **Engine feed:** `engine-update.yml` and `publish-update-feeds` use
+  `engine-feed-plan`, which inspects the current `engine-latest` manifest
+  before the sequential loop. Available targets refresh to latest; a fallback
+  target is skipped only when its manifest entry already names the pin **and**
+  the matching archive is still attached. Missing, older, or archive-less
+  entries publish again. This keeps the fallback entry present without nightly
+  re-signing churn.
+- **Strict references:** only resolution against `latest` may fall back. An
+  explicit tag (`--tag b13636` or the feed's `engine_tag` input) fails if that
+  release lacks a requested target; it never silently changes to the pin.
+  Local `doctor` and `fetch-engine --tag latest` use the same fallback policy.
+- **Validated configuration:** an unknown target, malformed pin file, missing
+  pin for a dropped target, or pin whose release lacks the target asset all
+  fail red naming the target (and tag where applicable).
+
+**Updating or removing a pin.** A pin change is a reviewed code change: verify
+the candidate release actually ships the target asset, update only that entry
+in `bundler/engine-fallbacks.json`, and run:
+
+```bash
+cargo run -p openpal-bundler -- resolve-engine-tags \
+  --targets macos-arm64,macos-x64,win-vulkan-x64,ubuntu-vulkan-x64,ubuntu-vulkan-arm64
+```
+
+The JSON must show latest for available targets and the new pin for the dropped
+one. The next build uses a new target+tag cache key, so it is a deliberate
+one-time miss; dispatch a `main` warm run before cutting. When upstream
+restores the asset, delete that target's entry: latest then wins automatically,
+and the resolver output confirms the pin is no longer used. Do not add runtime
+scraping of release history to choose a pin.
+
+For the 0.15.0 cut, the Intel bundle ships app 0.15.0 with engine `b13171`
+while the other four targets ship the latest engine. Each bundle's
+`engine-version.json` and the signed per-target entries in the engine feed
+remain the source of truth; do not rewrite a bundle's recorded tag to match
+the others.
 
 The Rust compile is warm on a first `v*` cut. GitHub scopes caches per ref and
 only the default branch's scope is visible to every tag, so the `build` legs
@@ -669,7 +725,10 @@ same vocabulary as `fetch-engine`).
 the target set (one sequential job, because `engine-manifest` fetch-and-
 merges the whole manifest file: concurrent legs would race and drop each
 other's entries), running `fetch-engine` + `engine-manifest` per target from
-a single ubuntu-latest runner. The first successful run also creates the
+a single ubuntu-latest runner. It first runs `engine-feed-plan`: each target
+gets the same per-target latest/fallback tag as a Portable build, and a pin
+already present with its archive in `engine-latest` is left untouched rather
+than re-signed and uploaded. The first successful run also creates the
 `engine-latest` release itself (`engine-manifest` publishes **non-draft**,
 unlike a `v*` cut's draft/promote gate), so **no manual bootstrap is
 needed** once the signing secrets live on the `production-release`
