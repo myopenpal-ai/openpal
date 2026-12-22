@@ -25,6 +25,7 @@ import { useCloseOnOutside } from "../components/Dropdown";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DeleteProjectDialog from "../components/DeleteProjectDialog";
 import { CorrectIcon, LanguagesIcon, SparkleIcon } from "../components/WritingToolsIcons";
+import { CatalogIcon, ModelsIcon, SETTINGS_ICONS } from "../components/pageIcons";
 
 const CompassIcon = () => (
   <svg
@@ -814,10 +815,10 @@ export default function Sidebar() {
             {menuOpen && (
               <div className="menu">
                 <button type="button" className="menu-item" onClick={() => openMoreDialog("catalog")}>
-                  {t("sidebar.catalog")}
+                  <CatalogIcon /> {t("sidebar.catalog")}
                 </button>
                 <button type="button" className="menu-item" onClick={() => openMoreDialog("library")}>
-                  {t("sidebar.models")}
+                  <ModelsIcon /> {t("sidebar.models")}
                 </button>
                 {browseAvailable && (
                   <button type="button" className="menu-item" onClick={() => openMoreDialog("discover")}>
@@ -848,7 +849,7 @@ export default function Sidebar() {
                   </button>
                 )}
                 <button type="button" className="menu-item" onClick={() => openMoreDialog("general")}>
-                  {t("sidebar.settings")}
+                  <SETTINGS_ICONS.general /> {t("sidebar.settings")}
                 </button>
               </div>
             )}

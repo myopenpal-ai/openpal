@@ -98,6 +98,17 @@ describe("Sidebar while a reply is generating", () => {
     const bulkDelete = screen.getByRole("button", { name: "Delete selected conversations" });
     expect(bulkDelete).toBeEnabled();
   });
+
+  it("shows an icon on the Catalog, Models and Settings entries in the More menu", async () => {
+    const user = userEvent.setup();
+    render(<Sidebar />);
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+
+    for (const name of ["Catalog", "Models", "Settings"]) {
+      expect(screen.getByRole("button", { name }).querySelector("svg")).not.toBeNull();
+    }
+  });
 });
 
 describe("conversation row hints", () => {
