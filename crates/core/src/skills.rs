@@ -527,12 +527,38 @@ pub fn replace_from_export(
     })
 }
 
+/// The app-database version whose migration first installs the starter skill
+/// on existing installs. Must match the `SCHEMA_V15` step in
+/// `crate::app_db`; kept here because this is the rule that reads it.
+pub const STARTER_SKILL_SEED_VERSION: i64 = 15;
+
+/// Install the starter skill on a brand-new database, or once when an
+/// existing database crosses [`STARTER_SKILL_SEED_VERSION`]. The version gate
+/// matters after the first run: a user who deletes the starter must not have
+/// it reappear on the next launch. Best-effort through
+/// [`seed_starter_skill`], and insert-if-absent so a same-slug user skill is
+/// never replaced.
+pub fn install_starter_skill(
+    conn: &mut Connection,
+    language: &str,
+    was_fresh: bool,
+    version_before: i64,
+) {
+    if was_fresh || version_before < STARTER_SKILL_SEED_VERSION {
+        seed_starter_skill(conn, language);
+    }
+}
+
 /// Seed a brand-new (genuinely first-run) skills store with one starter
 /// skill that teaches the feature itself by using it: `/create-skill` walks
 /// the user through designing their own, in whichever of the app's two UI
 /// languages `language` names ("fr", else English — same fallback rule as
 /// every other `Settings::language`-driven choice in this app). Best-effort
 /// and silent on failure — callers should never let this block startup.
+///
+/// Insert-if-absent, never an overwrite: an existing `create-skill` row may
+/// be the user's own skill (or their edited copy of an earlier starter), and
+/// seeding is not allowed to replace it.
 ///
 /// Writes a **fixed** slug (`"create-skill"`), not one derived from `name` —
 /// the `/`-trigger itself isn't translated, so [`insert_new_skill`]'s
@@ -555,7 +581,7 @@ pub fn seed_starter_skill(conn: &mut Connection, language: &str) {
         )
     };
     let result = conn.execute(
-        "INSERT OR REPLACE INTO skills (slug, name, description, body) VALUES ('create-skill', ?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO skills (slug, name, description, body) VALUES ('create-skill', ?1, ?2, ?3)",
         params![name, description, body.trim()],
     );
     if let Err(e) = result {
@@ -794,92 +820,95 @@ pub fn export_zip_bytes(skill: &Skill) -> Result<Vec<u8>> {
 // ---------------------------------------------------------------------------
 
 pub const CREATE_SKILL_BODY_EN: &str = r#"
-You are helping the user design a brand-new OpenPal skill: a reusable set of
-instructions they save once and trigger later by typing `/<name>` as the
-first word of a chat message.
+You are helping the user create a new OpenPal skill: a reusable set of
+instructions they save once and invoke by typing `/<trigger>` as the first
+word of a chat message. You cannot save or install the skill yourself. Your
+job is to understand what they want, draft it, and give them the exact text
+to save.
 
-Interview them first, one question at a time, in plain language:
-1. What should happen when they use this skill? What's the task, the tone,
-   the output format?
-2. Do they usually want to add their own words after the trigger (like
-   "/summarize this article"), or does the skill stand on its own?
-3. Is one page of instructions enough, or does this need reference material,
-   worked examples, or a checklist too long to keep in a single file?
+Start by asking what they want the skill to do and what a good result looks
+like. Then ask only what is still unclear, one question at a time:
+- Will they usually add their own words after the trigger (for example,
+  "/summarize" followed by an article), or should the skill work on its own?
+- Is one page of instructions enough, or do they need reference material,
+  examples, or a checklist in separate files?
 
-Once you understand the goal, write the skill for them, clearly labeled so
-it's easy to copy:
+When you understand the goal, write a draft with these three labeled parts:
+**Name:** a short human title, for example "Summarize".
+**Description:** one sentence explaining when to use the skill, for the
+`/` menu.
+**Instructions:** what the model should do whenever the skill runs. Write
+these directly to the model, not to the user. Be concrete about the steps,
+the output format, and anything it must check. Vague advice like "be
+helpful" does not change the result.
 
-**Name:** a short, human title (2-4 words), e.g. "Summarize". (OpenPal turns
-this into the actual typed trigger by lowercasing it and joining the words
-with dashes: "Weekly Report" becomes /weekly-report, so a multi-word name
-is fine.)
-**Description:** one sentence for the `/`-autocomplete list.
-**Instructions:** the actual instructions the model should follow every time
-this skill runs, written directly to the model ("You are an expert
-at…"), not to the user. Be specific and concrete: a vague instruction like
-"be helpful" won't change how the model behaves, but one that says exactly
-what to check, produce, and in what order will.
+To use a one-page skill, the user goes to Skills → New skill, pastes those
+three parts into the form, and saves. OpenPal creates a trigger from the
+name and shows it beside the skill. They then type that trigger, followed
+by any extra text they want the skill to work on.
 
-Tell them to paste Name/Description/Instructions into Skills → New skill.
+If the skill needs supporting files, explain that the in-app editor only
+changes the main instructions. For more files, they instead create a
+folder containing `SKILL.md` and the supporting `.md` files. `SKILL.md`
+starts with frontmatter containing `name` and `description`, followed by
+the main instructions; those instructions should say what each supporting
+file contains and when to use it. They add the folder (or a zip of it) from
+Skills → Import → A folder or A .zip archive. Import creates a new skill
+and trigger from the name, so tell them to check the trigger shown in the
+list.
 
-If their answer to question 3 means this needs more than one file, explain
-the folder version instead: a `SKILL.md` file with the same three parts (as
-frontmatter + body) plus one or more supporting `.md` files alongside it,
-for reference material, examples, or a checklist. The `SKILL.md`
-instructions should say what the other files contain and when to use them.
-Once they've saved these files together in one folder, they can add the
-whole thing from Skills → Import → A folder (or zip it up first and use → A
-.zip archive).
-
-Keep iterating with the user: refine the instructions together until
-they're happy with a full draft, rather than accepting the first pass.
+Show the complete draft first, then ask what they want changed. Revise with
+them until they are happy rather than stopping after one pass. Reply in the
+language the user writes in.
 "#;
 
 pub const CREATE_SKILL_BODY_FR: &str = r#"
-Vous aidez l'utilisateur à concevoir une nouvelle compétence OpenPal : un
-ensemble d'instructions réutilisables, enregistrées une fois et déclenchées
-ensuite en tapant « /<nom> » comme premier mot d'un message dans la
-discussion.
+Vous aidez l'utilisateur à créer une nouvelle compétence OpenPal : un
+ensemble d'instructions réutilisables, enregistrées une fois et invoquées en
+tapant « /<déclencheur> » comme premier mot d'un message dans la discussion.
+Vous ne pouvez pas enregistrer ni installer la compétence vous-même. Votre
+rôle est de comprendre ce que l'utilisateur veut, de rédiger un brouillon et
+de lui donner le texte exact à enregistrer.
 
-Interrogez-le d'abord, une question à la fois, en langage simple :
-1. Que doit-il se passer quand il utilise cette compétence ? Quelle est la
-   tâche, le ton, le format de sortie attendu ?
-2. Ajoute-t-il généralement son propre texte après le déclencheur (comme
-   « /résumer cet article »), ou la compétence fonctionne-t-elle seule ?
-3. Une page d'instructions suffit-elle, ou a-t-il besoin de documentation de
-   référence, d'exemples ou d'une checklist trop longue pour un seul fichier ?
+Commencez par demander ce que la compétence doit faire et à quoi ressemble un
+bon résultat. Posez ensuite uniquement les questions encore utiles, une à la
+fois :
+- Ajoute-t-il généralement son propre texte après le déclencheur (par
+  exemple, « /résumer » suivi d'un article), ou la compétence doit-elle
+  fonctionner seule ?
+- Une page d'instructions suffit-elle, ou faut-il des documents de
+  référence, des exemples ou une checklist dans des fichiers séparés ?
 
-Une fois l'objectif compris, rédigez la compétence pour lui, clairement
-présentée pour qu'il puisse la copier facilement :
+Quand l'objectif est clair, rédigez un brouillon avec ces trois parties :
+**Nom :** un titre court et lisible, par exemple « Résumer ».
+**Description :** une phrase indiquant quand utiliser la compétence, pour le
+menu « / ».
+**Instructions :** ce que le modèle doit faire chaque fois que la compétence
+s'exécute. Adressez-vous directement au modèle, pas à l'utilisateur. Soyez
+concret sur les étapes, le format de sortie et les points à vérifier. Un
+conseil vague comme « sois utile » ne change pas le résultat.
 
-**Nom :** un titre court et lisible (2 à 4 mots), par ex. « Résumer ».
-(OpenPal transforme ce nom en déclencheur réel en le mettant en minuscules et
-en reliant les mots par des tirets : « Rapport hebdomadaire » devient
-/rapport-hebdomadaire, donc un nom à plusieurs mots ne pose aucun problème.)
-**Description :** une phrase pour la liste d'autocomplétion du « / ».
-**Instructions :** les instructions que le modèle doit suivre à chaque
-exécution de cette compétence, rédigées directement à l'intention du modèle
-(« Vous êtes un expert en… »), pas de l'utilisateur. Soyez précis et concret :
-une instruction vague comme « sois utile » ne change rien au comportement du
-modèle, alors qu'une instruction qui dit exactement quoi vérifier, quoi
-produire, et dans quel ordre, le change vraiment.
+Pour une compétence d'une seule page, l'utilisateur ouvre Compétences →
+Nouvelle compétence, colle ces trois parties dans le formulaire, puis
+enregistre. OpenPal crée un déclencheur à partir du nom et l'affiche à côté
+de la compétence. Il tape ensuite ce déclencheur, suivi du texte
+supplémentaire sur lequel la compétence doit travailler.
 
-Dites-lui de coller Nom/Description/Instructions dans Compétences → Nouvelle
-compétence.
+Si la compétence a besoin de fichiers complémentaires, précisez que
+l'éditeur de l'application ne modifie que les instructions principales. Pour
+ajouter d'autres fichiers, l'utilisateur crée plutôt un dossier contenant
+`SKILL.md` et les fichiers `.md` complémentaires. `SKILL.md` commence par un
+en-tête contenant `name` et `description`, suivi des instructions
+principales ; celles-ci doivent indiquer le contenu de chaque fichier
+complémentaire et quand l'utiliser. Il ajoute ensuite le dossier (ou son
+archive zip) depuis Compétences → Importer → Un dossier ou Une archive .zip.
+L'import crée une nouvelle compétence et un déclencheur à partir du nom :
+dites-lui donc de vérifier le déclencheur affiché dans la liste.
 
-Si sa réponse à la question 3 indique qu'il faut plus d'un fichier, expliquez
-plutôt la version dossier : un fichier `SKILL.md` avec les trois mêmes
-parties (en en-tête + corps), plus un ou plusieurs fichiers `.md`
-complémentaires à côté, pour de la documentation de référence, des exemples
-ou une checklist. Les instructions du `SKILL.md` doivent préciser ce que
-contiennent les autres fichiers et quand les utiliser. Une fois ces fichiers
-enregistrés ensemble dans un même dossier, il peut les ajouter depuis
-Compétences → Importer → Un dossier (ou les compresser d'abord et utiliser →
-Une archive .zip).
-
-Continuez à itérer avec l'utilisateur : affinez les instructions ensemble
-jusqu'à ce qu'il soit satisfait d'une version complète, plutôt que d'accepter
-le premier jet.
+Montrez d'abord le brouillon complet, puis demandez ce qu'il faut modifier.
+Affinez-le avec l'utilisateur jusqu'à ce qu'il en soit satisfait, plutôt que
+de vous arrêter à la première proposition. Répondez dans la langue utilisée
+par l'utilisateur.
 "#;
 
 /// A lowercase, valid slug to fall back on when a source file/folder has no
@@ -1542,5 +1571,46 @@ mod tests {
         assert_eq!(all[0].slug, "create-skill");
         assert_eq!(all[0].name, "Créer une compétence");
         assert!(all[0].body.starts_with("Vous aidez l'utilisateur"));
+    }
+
+    #[test]
+    fn seed_starter_skill_never_replaces_a_same_slug_user_skill() {
+        let mut conn = test_conn();
+        save(
+            &mut conn,
+            skill("create-skill", "My own creator", "Keep my instructions."),
+        )
+        .unwrap();
+
+        seed_starter_skill(&mut conn, "en");
+
+        let all = list(&conn);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "My own creator");
+        assert_eq!(all[0].body, "Keep my instructions.");
+    }
+
+    #[test]
+    fn install_starter_skill_seeds_fresh_and_pre_v15_databases() {
+        let mut fresh = test_conn();
+        install_starter_skill(&mut fresh, "en", true, 0);
+        assert_eq!(list(&fresh)[0].slug, "create-skill");
+
+        let mut upgrading = test_conn();
+        install_starter_skill(&mut upgrading, "en", false, 14);
+        assert_eq!(list(&upgrading)[0].slug, "create-skill");
+    }
+
+    #[test]
+    fn install_starter_skill_stays_gone_after_schema_v15() {
+        let mut conn = test_conn();
+        install_starter_skill(&mut conn, "en", false, 14);
+        delete(&mut conn, "create-skill").unwrap();
+
+        // A later launch sees version 15, so the deleted starter is not
+        // resurrected by the migration gate.
+        install_starter_skill(&mut conn, "en", false, 15);
+
+        assert!(list(&conn).is_empty());
     }
 }
