@@ -90,10 +90,12 @@ pub fn run(tag: &str, target: &str, force: bool, dest: Option<&Path>) -> anyhow:
     }
 
     // Resolve the release ("latest" or an explicit tag), following the
-    // pointer-release indirection to a concrete build tag. The resolved tag
-    // keys the "already staged" fast path below — and, in CI, the per-target
-    // engine cache — so two runs resolving to the same tag never re-download.
-    let (resolved_tag, release) = resolve_tag(tag, Some(target), false)?;
+    // pointer-release indirection to a concrete build tag. `latest` also
+    // consults the checked-in per-target fallback pins; an explicit tag stays
+    // strict. The resolved tag keys the "already staged" fast path below — and,
+    // in CI, the per-target engine cache — so two runs resolving to the same
+    // tag never re-download.
+    let (resolved_tag, release) = crate::engine_tags::resolve_for_fetch(tag, target)?;
 
     if !force && already_staged(&engine_dir, &resolved_tag, target) {
         println!(
@@ -234,11 +236,10 @@ pub fn run(tag: &str, target: &str, force: bool, dest: Option<&Path>) -> anyhow:
 /// carries only `nightly-tag.txt`, naming the real build release) when needed.
 ///
 /// Returns the resolved tag *and* the fully-resolved release object, whose
-/// `assets` array `run()` then stages from. This is the single source of
-/// "which llama.cpp build are we on" — [`fetch::run`] uses it to decide the
-/// "already staged" fast path, and the `resolve-engine-tag` CLI uses it to
-/// print the tag the `portable.yml` `prepare` job keys the per-target engine
-/// cache on. `target == None` (the CLI) treats "no `-bin-<target>` asset" as
+/// `assets` array `run()` then stages from. This low-level lookup is the
+/// base-release step for [`crate::engine_tags`], which adds per-target
+/// fallback pins without changing the pointer-following rules here.
+/// `target == None` treats "no `-bin-<target>` asset" as
 /// "this is a pointer" when the release ships no binaries for *any* target at
 /// all — right for llama.cpp's bare-"latest" pointer releases, and it never
 /// misfires on a real build release (which always has bin assets).
@@ -347,12 +348,31 @@ pub fn resolve_tag(
     Ok((resolved_tag, release))
 }
 
+/// Fetch one concrete, asset-bearing release by exact tag. Unlike
+/// [`resolve_tag`], this never follows a `nightly-tag.txt` pointer: fallback
+/// pins must name the release that actually carries the target asset.
+pub(crate) fn fetch_release_exact(tag: &str) -> anyhow::Result<(String, serde_json::Value)> {
+    if tag.is_empty() || tag == "latest" {
+        bail!("a concrete llama.cpp release tag is required (got \"{tag}\")");
+    }
+    let body = github_api(&format!("{RELEASES_API}/tags/{tag}"))?;
+    let release: serde_json::Value =
+        serde_json::from_str(&body).context("failed to parse the GitHub API response as JSON")?;
+    let resolved_tag = release["tag_name"]
+        .as_str()
+        .ok_or_else(|| {
+            anyhow!("GitHub API response has no tag_name — does release \"{tag}\" exist?")
+        })?
+        .to_string();
+    Ok((resolved_tag, release))
+}
+
 /// Find the asset in `assets` that matches `target`: for "macos-arm64" that's
 /// a name like `llama-<tag>-bin-macos-arm64.tar.gz` (or `.zip`). Pure and
 /// unit-testable — reused both to detect a "pointer" release (no match, see
 /// [`find_nightly_pointer`]) and for the real lookup in `run()`, so the two
 /// never drift apart.
-fn find_target_asset<'a>(
+pub(crate) fn find_target_asset<'a>(
     assets: &'a [serde_json::Value],
     target: &str,
 ) -> Option<&'a serde_json::Value> {
@@ -420,6 +440,12 @@ pub(crate) fn extract_archive(archive: &Path, dest: &Path) -> anyhow::Result<()>
     Ok(())
 }
 
+fn github_auth(cmd: &mut Command) {
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        cmd.args(["-H", &format!("Authorization: Bearer {token}")]);
+    }
+}
+
 /// GET a GitHub API URL via curl, with the User-Agent header GitHub requires.
 /// Authenticates with `GITHUB_TOKEN`/`GH_TOKEN` when set (e.g. in CI) to avoid
 /// the much stricter unauthenticated rate limit that otherwise causes
@@ -427,9 +453,7 @@ pub(crate) fn extract_archive(archive: &Path, dest: &Path) -> anyhow::Result<()>
 fn github_api(url: &str) -> anyhow::Result<String> {
     let mut cmd = Command::new("curl");
     cmd.args(["-fsSL", "-A", USER_AGENT]);
-    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
-        cmd.args(["-H", &format!("Authorization: Bearer {token}")]);
-    }
+    github_auth(&mut cmd);
     let out = cmd
         .arg(url)
         .output()
@@ -437,6 +461,55 @@ fn github_api(url: &str) -> anyhow::Result<String> {
     if !out.status.success() {
         bail!(
             "GitHub API request failed: {url}\n{}\nCheck the release tag and your network connection.",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+/// GET a GitHub API URL while preserving the HTTP status, so callers can tell
+/// a missing release/asset (404) from an authentication, rate-limit or network
+/// failure that must not be treated as absence.
+pub(crate) fn github_api_response(url: &str) -> anyhow::Result<(u16, String)> {
+    const MARKER: &str = "\n__OPENPAL_HTTP_STATUS__";
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "-L", "-A", USER_AGENT, "-w"]);
+    cmd.arg(format!("{MARKER}%{{http_code}}"));
+    github_auth(&mut cmd);
+    let out = cmd
+        .arg(url)
+        .output()
+        .context("failed to run curl — is it installed and on PATH?")?;
+    if !out.status.success() {
+        bail!(
+            "GitHub API request failed: {url}\n{}\nCheck your network connection.",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let text = String::from_utf8(out.stdout)?;
+    let (body, status) = text
+        .rsplit_once(MARKER)
+        .ok_or_else(|| anyhow!("curl response from {url} did not include an HTTP status code"))?;
+    let status = status
+        .trim()
+        .parse::<u16>()
+        .with_context(|| format!("curl returned an invalid HTTP status for {url}: {status:?}"))?;
+    Ok((status, body.to_string()))
+}
+
+/// Download a release asset's text (the OpenPal rolling engine manifest).
+/// Public release assets need no auth, but a token avoids anonymous throttling.
+pub(crate) fn download_text(url: &str) -> anyhow::Result<String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsSL", "-A", USER_AGENT]);
+    github_auth(&mut cmd);
+    let out = cmd
+        .arg(url)
+        .output()
+        .context("failed to run curl — is it installed and on PATH?")?;
+    if !out.status.success() {
+        bail!(
+            "download failed: {url}\n{}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
@@ -478,6 +551,16 @@ fn staged_field(engine_dir: &Path, key: &str) -> Option<String> {
 pub fn is_staged_for(target: &str) -> bool {
     paths::engine_binary().exists()
         && staged_target(&paths::engine_dir()).as_deref() == Some(target)
+}
+
+/// Whether the staged engine matches both the target and a concrete requested
+/// tag. `latest` keeps the target-only check: callers that need a resolved
+/// version (CI and `portable --engine-tag <tag>`) pass that concrete tag, so a
+/// leftover engine for the same target cannot be packaged under a different
+/// cache key's tag.
+pub fn is_staged_for_tag(target: &str, tag: &str) -> bool {
+    tag == "latest"
+        || (is_staged_for(target) && staged_tag(&paths::engine_dir()).as_deref() == Some(tag))
 }
 
 /// Depth-first search for the directory that directly contains `file_name`.

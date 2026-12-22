@@ -73,6 +73,28 @@ If a self-hosted runner is ever added (issue #55), three rules hold:
   workflows that need it — the label is a convention, the group's access list
   is enforced.
 
+### Portable engine fallback pins
+
+All five Portable targets remain part of the release and LTS contract. When
+llama.cpp drops one target's binary, the release resolves tags per target and
+uses a reviewed pin from `bundler/engine-fallbacks.json` (currently
+`macos-x64` → `b13171`, the last release carrying its asset). The pin is
+checked-in configuration embedded in the bundler, not a runtime scrape or repo
+variable: a change is reviewable in the diff, and every resolution verifies
+that the pinned release actually carries the target asset.
+
+A fallback does not weaken the trust chain. The bundle and engine archive are
+still built, signed, and verified with the same Tauri key and SHA-256/signature
+checks; their `engine-version.json` and feed entries truthfully record the
+older tag instead of claiming the latest engine. Only resolution against
+`latest` can select a pin — an explicit tag remains strict and fails when it
+lacks the requested target. Feed planning skips a pinned target only when the
+signed manifest already names that exact tag and the archive is still attached;
+otherwise it republishes. Removing a pin when upstream restores the asset
+requires no runtime change, and the five-asset checks in
+`promote-lts.yml`/`feed-health.yml` remain unchanged. The update procedure is
+in [RELEASING.md](RELEASING.md#per-target-llamacpp-fallback-pins).
+
 ## 2. Review policy (solo project — deliberate)
 
 - `main` currently requires **zero approvals**: GitHub does not allow a PR

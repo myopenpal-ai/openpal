@@ -18,10 +18,13 @@
 #    silently broke Full-SKU updates in issue #176.
 #
 # 2. `engine` (when `engine_refresh` is enabled) — the engine-feed bootstrap/
-#    refresh that engine-update.yml runs on the schedule: `fetch-engine` +
-#    `engine-manifest` per target on one ubuntu-latest job (one sequential
-#    loop, because engine-manifest fetch-and-merges the whole manifest file —
-#    concurrent legs would race and drop each other's entries), creating the
+#    refresh that engine-update.yml runs on the schedule: `engine-feed-plan`
+#    then `fetch-engine` + `engine-manifest` per target on one ubuntu-latest
+#    job. The loop is sequential because engine-manifest fetch-and-merges the
+#    whole manifest file, so concurrent legs would race and drop each other's
+#    entries. A pinned entry already current with its archive is skipped
+#    without re-signing; blank `engine_tag` resolves latest, while an explicit
+#    tag stays strict and never falls back. This creates the
 #    non-draft `engine-latest` release on the first run. Same signing env
 #    (production-release), same runner-availability target default as
 #    engine-update.yml, with `engine_targets` / `engine_tag` inputs to point
@@ -250,21 +253,6 @@ jobs:
           echo "::error::engine refresh publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${{ github.ref }}. Dispatch on main."
           exit 1
 
-      - name: Resolve llama.cpp engine tag
-        id: engine
-        env:
-          ENGINE_TAG_INPUT: ${{ inputs.engine_tag }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$ENGINE_TAG_INPUT" ]]; then
-            echo "tag=$ENGINE_TAG_INPUT" >> "$GITHUB_OUTPUT"
-            echo "Publishing explicit engine tag: $ENGINE_TAG_INPUT"
-          else
-            tag="$(cargo run -p openpal-bundler -- resolve-engine-tag)"
-            echo "tag=$tag" >> "$GITHUB_OUTPUT"
-            echo "Resolved engine tag: $tag"
-          fi
-
       - name: Compute target list
         id: targets
         env:
@@ -310,23 +298,41 @@ jobs:
             echo "::warning::engine feed has no macos-arm64 — Apple Silicon installs keep their last published engine (ENGINE_TARGETS is overridden; set engine_targets to include it explicitly)"
           fi
 
-      - name: Fetch and publish every target
+      - name: Plan engine refresh
         env:
           GH_TOKEN: ${{ github.token }}
           TARGETS: ${{ steps.targets.outputs.targets }}
-          ENGINE_TAG: ${{ steps.engine.outputs.tag }}
+          ENGINE_TAG_INPUT: ${{ inputs.engine_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          targets_csv="${TARGETS// /,}"
+          reference="${ENGINE_TAG_INPUT:-latest}"
+          cargo run -p openpal-bundler -- engine-feed-plan --tag "$reference" --targets "$targets_csv" \
+            > target/engine-feed-plan.json
+          cat target/engine-feed-plan.json
+          bash scripts/report-engine-fallbacks.sh < target/engine-feed-plan.json
+
+      - name: Fetch and publish planned targets
+        env:
+          GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for t in $TARGETS; do
+          while IFS=$'\t' read -r t tag action; do
             echo "::group::engine $t"
-            echo "Fetching llama.cpp ${ENGINE_TAG} for ${t}…"
-            cargo run -p openpal-bundler -- fetch-engine --tag "$ENGINE_TAG" --target "$t"
+            if [ "$action" = "skip" ]; then
+              echo "Keeping pinned engine ${tag} for ${t}: engine-latest already has this tag and archive."
+              echo "::endgroup::"
+              continue
+            fi
+            echo "Fetching llama.cpp ${tag} for ${t}…"
+            cargo run -p openpal-bundler -- fetch-engine --tag "$tag" --target "$t"
             echo "Packaging, signing and merging ${t} into engine-latest…"
             cargo run -p openpal-bundler -- engine-manifest --target "$t"
             echo "::endgroup::"
-          done
+          done < <(jq -r '.targets[] | [.target, .tag, .action] | @tsv' target/engine-feed-plan.json)
 
       - name: Verify the engine feed resolves
         run: |
@@ -340,13 +346,14 @@ jobs:
           fi
 
       - name: Summary
-        env:
-          TARGETS: ${{ steps.targets.outputs.targets }}
-          ENGINE_TAG: ${{ steps.engine.outputs.tag }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ## Engine feed refreshed (llama.cpp ${ENGINE_TAG})
-
-          Targets published to \`engine-latest\`:
-          $(for t in $TARGETS; do echo "  - \`$t\`"; done)
-          EOF
+          set -euo pipefail
+          {
+            echo "## Engine feed refresh plan"
+            echo
+            echo "Reference: \`$(jq -r '.reference' target/engine-feed-plan.json)\` — resolved base \`$(jq -r '.resolved_tag' target/engine-feed-plan.json)\`"
+            echo
+            echo "| Target | Action | Engine tag |"
+            echo "| --- | --- | --- |"
+            jq -r '.targets[] | "| `\(.target)` | \(.action) | `\(.tag)` |"' target/engine-feed-plan.json
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -56,6 +56,12 @@ const PORTABLE_TARGETS: &[&str] = &[
     "ubuntu-vulkan-arm64",
 ];
 
+/// Canonical Portable target inventory, shared with engine-tag resolution so
+/// a workflow cannot request a target the release pipeline does not know.
+pub(crate) fn portable_targets() -> &'static [&'static str] {
+    PORTABLE_TARGETS
+}
+
 pub(crate) const REPO: &str = "myopenpal-ai/openpal";
 
 /// Which release track the `manifest` command assembles (docs/RELEASING.md).

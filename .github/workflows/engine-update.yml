@@ -32,10 +32,14 @@
 # (docs/SECURITY_POSTURE.md) and refuses to run from any branch but main.
 # The first successful run also creates the `engine-latest` release itself
 # (`engine-manifest` publishes non-draft), so no manual bootstrap is needed
-# once the signing secrets are on the environment. A mid-loop failure aborts
-# the run and leaves the feed partially refreshed — merged targets keep
-# their new entries, the rest stay valid at their previous ones, and the
-# next scheduled run retries — rather than publishing a half-merged file.
+# once the signing secrets are on the environment. Before the loop, the
+# publish job runs `engine-feed-plan` once: each target gets the same latest /
+# checked-in-fallback tag resolution as a Portable build, and a pinned target
+# already present with its archive in `engine-latest` is skipped rather than
+# re-signed and re-uploaded. A mid-loop failure aborts the run and leaves the
+# feed partially refreshed — merged targets keep their new entries, the rest
+# stay valid at their previous ones, and the next scheduled run retries —
+# rather than publishing a half-merged file.
 #
 # Triggers: nightly schedule (llama.cpp itself ships nightlies), or manual
 # via `workflow_dispatch` (a missed batch, or a force-refresh after
@@ -69,37 +73,16 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # Resolve the llama.cpp build tag once and decide which targets this run
-  # refreshes. The tag must be resolved exactly once, up front: every fetch
-  # passes the same resolved tag, so a llama.cpp release appearing mid-run
-  # can't split the feed across two tags.
+  # Validate which targets this run may refresh. Resolution happens in the
+  # publishing job immediately before the loop, alongside the current-manifest
+  # check, so the plan cannot go stale between jobs.
   prepare:
-    name: prepare (engine tag + targets)
+    name: prepare targets
     runs-on: ubuntu-latest
     outputs:
-      engine_tag: ${{ steps.engine.outputs.tag }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-
-      # `master` pin + explicit `toolchain`, so neither half floats (issue #130;
-      # see portable.yml's header note). 1.100.0 is what `stable` resolved to
-      # when the caches were written — bump it deliberately, in both jobs.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
-        with:
-          toolchain: 1.100.0
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: engine-update-prepare
-
-      - name: Resolve llama.cpp engine tag
-        id: engine
-        run: |
-          set -euo pipefail
-          tag="$(cargo run -p openpal-bundler -- resolve-engine-tag)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Resolved engine tag: $tag"
 
       - name: Compute target list
         id: targets
@@ -179,34 +162,54 @@ jobs:
           echo "::error::engine-update publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${{ github.ref }}. schedule always runs main; dispatch workflow_dispatch on main."
           exit 1
 
-      - name: Fetch and publish every target
+      # Resolve one tag per target and inspect the current feed before any
+      # download or signing. Available targets use latest; a fallback target
+      # is skipped only when its pinned entry and archive are already current.
+      - name: Plan engine refresh
         env:
           GH_TOKEN: ${{ github.token }}
           TARGETS: ${{ needs.prepare.outputs.targets }}
-          ENGINE_TAG: ${{ needs.prepare.outputs.engine_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          targets_csv="${TARGETS// /,}"
+          cargo run -p openpal-bundler -- engine-feed-plan --targets "$targets_csv" \
+            > target/engine-feed-plan.json
+          cat target/engine-feed-plan.json
+          bash scripts/report-engine-fallbacks.sh < target/engine-feed-plan.json
+
+      - name: Fetch and publish planned targets
+        env:
+          GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for t in $TARGETS; do
+          while IFS=$'\t' read -r t tag action; do
             echo "::group::engine $t"
-            echo "Fetching llama.cpp ${ENGINE_TAG} for ${t}…"
-            cargo run -p openpal-bundler -- fetch-engine --tag "$ENGINE_TAG" --target "$t"
+            if [ "$action" = "skip" ]; then
+              echo "Keeping pinned engine ${tag} for ${t}: engine-latest already has this tag and archive."
+              echo "::endgroup::"
+              continue
+            fi
+            echo "Fetching llama.cpp ${tag} for ${t}…"
+            cargo run -p openpal-bundler -- fetch-engine --tag "$tag" --target "$t"
             echo "Packaging, signing and merging ${t} into engine-latest…"
             cargo run -p openpal-bundler -- engine-manifest --target "$t"
             echo "::endgroup::"
-          done
+          done < <(jq -r '.targets[] | [.target, .tag, .action] | @tsv' target/engine-feed-plan.json)
 
       - name: Summary
-        env:
-          TARGETS: ${{ needs.prepare.outputs.targets }}
-          ENGINE_TAG: ${{ needs.prepare.outputs.engine_tag }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ## Engine feed refreshed (llama.cpp ${ENGINE_TAG})
-
-          Targets published to \`engine-latest\`:
-          $(for t in $TARGETS; do echo "  - \`$t\`"; done)
-
-          Feed URL: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
-          EOF
+          set -euo pipefail
+          {
+            echo "## Engine feed refresh plan"
+            echo
+            echo "Upstream latest: \`$(jq -r '.resolved_tag' target/engine-feed-plan.json)\`"
+            echo
+            echo "| Target | Action | Engine tag |"
+            echo "| --- | --- | --- |"
+            jq -r '.targets[] | "| `\(.target)` | \(.action) | `\(.tag)` |"' target/engine-feed-plan.json
+            echo
+            echo "Feed URL: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
