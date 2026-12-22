@@ -44,7 +44,7 @@ use std::path::Path;
 
 /// Bumped whenever a new step is appended to [`migrate`]. There is
 /// deliberately no generic migration framework — see this module's header.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Failure while opening or migrating `app_db`.
 #[derive(Debug, thiserror::Error)]
@@ -368,6 +368,13 @@ const SCHEMA_V14: &str = "
     CREATE TABLE interest_models (key TEXT PRIMARY KEY, json TEXT NOT NULL);
     PRAGMA user_version = 14;";
 
+/// No schema change: this version is the one-time data-migration marker for
+/// installing the default `/create-skill` on existing databases. The actual
+/// insert runs in `crate::state::finish_unlock` once settings are loaded, so
+/// it can pick the right language. Bumping the version is what keeps that
+/// insert from running again after the user deletes the skill.
+const SCHEMA_V15: &str = "PRAGMA user_version = 15;";
+
 /// Bring `conn`'s schema up to [`SCHEMA_VERSION`]. Ladder shape (`if
 /// version == N { ...; version = N+1 }`) — a fresh install has no existing
 /// data to carry forward (the one-time migration of pre-existing plaintext
@@ -430,6 +437,10 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), OpenError> {
     if version == 13 {
         conn.execute_batch(SCHEMA_V14)?;
         version = 14;
+    }
+    if version == 14 {
+        conn.execute_batch(SCHEMA_V15)?;
+        version = 15;
     }
     if version != SCHEMA_VERSION {
         return Err(OpenError::SchemaVersionMismatch {

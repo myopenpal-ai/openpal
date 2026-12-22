@@ -341,26 +341,24 @@ pub fn finish_unlock(
 
     let settings = openpal_core::settings::load(&app_db.lock().unwrap());
 
-    // Only on the run that just created app_db (never on an ordinary
-    // relaunch, where the database already has whatever skills — or lack of
-    // them — a prior run left it with). Needs `settings.language` for the
-    // starter-skill case, so this can only run once settings are loaded
-    // above. See `openpal_core::skills::migrate_legacy_skills`'s own doc
-    // comment for why a legacy on-disk store is migrated rather than
-    // silently orphaned.
-    if app_db_was_fresh {
-        if boot.legacy_skills_dir_existed {
-            openpal_core::skills::migrate_legacy_skills(
-                &mut app_db.lock().unwrap(),
-                &paths.skills_dir,
-            );
-        } else {
-            openpal_core::skills::seed_starter_skill(
-                &mut app_db.lock().unwrap(),
-                &settings.language,
-            );
-        }
+    // A legacy on-disk skills store is migrated only on the run that just
+    // created app_db (never on an ordinary relaunch, where the database
+    // already has whatever skills — or lack of them — a prior run left it
+    // with). See `openpal_core::skills::migrate_legacy_skills`'s own doc
+    // comment for why it is migrated rather than silently orphaned.
+    if app_db_was_fresh && boot.legacy_skills_dir_existed {
+        openpal_core::skills::migrate_legacy_skills(&mut app_db.lock().unwrap(), &paths.skills_dir);
     }
+
+    // Install the starter `/create-skill` on brand-new databases and once
+    // for databases crossing schema v15. Needs `settings.language`, loaded
+    // above, so this cannot move into the schema ladder.
+    openpal_core::skills::install_starter_skill(
+        &mut app_db.lock().unwrap(),
+        &settings.language,
+        app_db_was_fresh,
+        app_db_version_before,
+    );
 
     // One-time backfill for conversations saved before `ChatMessage.id`
     // existed — a fresh database has no conversations to backfill, so this
