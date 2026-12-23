@@ -27,10 +27,9 @@ normal PR.
 | The release credentials are **unreachable from `pull_request`/`merge_group`** | `RELEASE_PUSH_TOKEN` and `GIT_SIGNING_KEY` are environment secrets on `release-push` (`can_admins_bypass: false`, custom deployment branch policy `main` only); `version-bump-autofix.yml`, `rolling.yml`, and `make-release.yml` declare the environment and run on `main`, while `refs/pull/N/merge` and the merge-queue ref cannot deploy it; no repository-level copies remain | 2026-12-04 |
 | A push is only green once its downstream run/check **actually started**: tag and auto-bump writes verify the cascade instead of trusting the push's exit code (a `GITHUB_TOKEN` push starts no workflow and still exits 0 — issue #131) | `make-release.yml` / `rolling.yml` wait for the `portable` run on the new tag; `version-bump-autofix.yml` waits for the gate's re-triggered check on the new PR head; all three fail red naming the expected run | 2026-11-21 |
 | All third-party actions pinned to a full 40-char commit SHA | CI gate `action-pins` in `ci.yml` (fails any floating `@tag` ref) | 2026-11-15 |
-| Least-privilege `GITHUB_TOKEN`: `contents: read` default, `actions: write` only on the `frontend` job, `contents: write` + `deployments: write` only on `portable`'s `publish`/`smoke`/`discard` (`smoke` needs write to read the *draft* release it verifies — drafts 404 for read-only tokens), `engine-update`'s `publish`, and `publish-update-feeds` (`promote` needs `contents: write` to edit the release; its `engine` job needs `contents: write` + `deployments: write`), and `promote-lts`'s `promote` (it replaces the fixed `lts` release's assets and verifies them); `actions: read` only on the tag-pushing workflows and `checks: read` only on `version-bump-autofix`, both for their cascade verification; `packages: read` only on `contract-smoke`, for its private GHCR contract double | `permissions:` in every workflow | 2026-11-19 |
+| Least-privilege `GITHUB_TOKEN`: `contents: read` default, `actions: write` only on the `frontend` job, `contents: write` + `deployments: write` only on `portable`'s `publish`/`smoke`/`discard` (`smoke` needs write to read the *draft* release it verifies — drafts 404 for read-only tokens), `engine-update`'s `publish`, and `publish-update-feeds` (`promote` needs `contents: write` to edit the release; its `engine` job needs `contents: write` + `deployments: write`); `actions: read` only on the tag-pushing workflows and `checks: read` only on `version-bump-autofix`, both for their cascade verification; `packages: read` only on `contract-smoke`, for its private GHCR contract double | `permissions:` in every workflow | 2026-11-19 |
 | Release signing keys scoped away from every non-release job | `TAURI_SIGNING_*` live on the `production-release` environment; `portable`'s `publish`, `engine-update`'s `publish`, and `publish-update-feeds`'s `engine` job target `environment: production-release` | 2026-11-19 |
-| A vanished update feed fails loudly instead of silently fail-opening | `feed-health.yml` asserts all three public channel URLs (`/releases/latest/download/latest.json`, `engine-latest/engine-manifest.json`, `lts/lts.json`) return 200 nightly **and** that the five `lts` bundles still resolve (a deleted asset otherwise 404s one platform's button while the index stays green); not a PR gate — it has no `pull_request`/`merge_group:` trigger and can never block the merge queue | 2026-11-19 |
-| The website's LTS downloads are replaced only by a deliberate human promotion | `promote-lts.yml` is `workflow_dispatch`-only, serialized by a concurrency group, refuses anything but a published stable `v*` carrying all five completed Portable assets plus `latest.json`, and re-hashes every downloaded bundle against that signed manifest before copying; it targets the `lts-release` environment whose deployment branch policy is `main` only (server-side, so a branch dispatch of a modified workflow cannot get `contents: write`), creates `lts` as a draft and publishes it only once exactly the five bundles + `lts.json` are in place, never moves its tag, verifies GitHub's stored SHA-256 digests, and fails if `/releases/latest` resolves to `lts`; `lts` is outside the `v*`/`b*` ruleset, so "never moved" rests on the environment + workflow, and release immutability must stay **disabled** because `--clobber` replaces published assets | 2026-12-04 |
+| A vanished update feed fails loudly instead of silently fail-opening | `feed-health.yml` checks the two public update feeds nightly: the app feed manifest and its advertised assets via `bundler feed-check`, and the engine feed URL returning 200; not a PR gate — it has no `pull_request`/`merge_group:` trigger and can never block the merge queue | 2026-12-23 |
 | `/releases/latest` is only ever made live by a human | `publish-update-feeds` is `workflow_dispatch`-only (no schedule/push/merge) and `portable.yml` assembles `v*` as a draft; no automated path promotes a release — including the `portable` runs on `main` that only warm the caches (issue #134), which publish nothing and cannot reach `publish`/`smoke`/`promote`/`discard` (all tag-ref-only) | 2026-11-21 |
 | A release tag is only signed if its commit is an ancestor of `main` | `publish` job, `Verify the tag is an ancestor of main` step | 2026-11-15 |
 | Secret scanning (incl. push protection) + dependabot security updates + automated security fixes | repo → Settings → Code security and analysis | 2026-11-15 |
@@ -76,7 +75,7 @@ If a self-hosted runner is ever added (issue #55), three rules hold:
 
 ### Portable engine fallback pins
 
-All five Portable targets remain part of the release and LTS contract. When
+All five Portable targets remain part of the release contract. When
 llama.cpp drops one target's binary, the release resolves tags per target and
 uses a reviewed pin from `bundler/engine-fallbacks.json` (currently
 `macos-x64` → `b13171`, the last release carrying its asset). The pin is
@@ -92,9 +91,9 @@ older tag instead of claiming the latest engine. Only resolution against
 lacks the requested target. Feed planning skips a pinned target only when the
 signed manifest already names that exact tag and the archive is still attached;
 otherwise it republishes. Removing a pin when upstream restores the asset
-requires no runtime change, and the five-asset checks in
-`promote-lts.yml`/`feed-health.yml` remain unchanged. The update procedure is
-in [RELEASING.md](RELEASING.md#per-target-llamacpp-fallback-pins).
+requires no runtime change, and `feed-health.yml` remains the alarm for the
+app and engine feeds. The update procedure is in
+[RELEASING.md](RELEASING.md#per-target-llamacpp-fallback-pins).
 
 ## 2. Review policy (solo project — deliberate)
 
