@@ -29,8 +29,10 @@ on:
   merge_group:
   push:
     branches: [main]
+    # Main only refreshes the pip cache for this suite; assertions run on PRs
+    # and in the merge queue (issue #226).
     paths:
-      - "plugins/speech/**"
+      - "plugins/speech/requirements.txt"
       - ".github/workflows/plugin-tests.yml"
 
 concurrency:
@@ -43,19 +45,29 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       speech: ${{ steps.filter.outputs.speech }}
+      cache: ${{ steps.filter.outputs.cache }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && 0 || 1 }}
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          # On merge_group, compare the queue's base with its head rather than
+          # reading only the event's changed-file payload.
+          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
           filters: |
             speech:
               - "plugins/speech/**"
               - ".github/workflows/plugin-tests.yml"
+            cache:
+              - "plugins/speech/requirements.txt"
+              - ".github/workflows/plugin-tests.yml"
 
   speech:
     needs: changes
-    if: needs.changes.outputs.speech == 'true'
+    if: needs.changes.outputs.speech == 'true' || (github.event_name == 'push' && needs.changes.outputs.cache == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -68,6 +80,7 @@ jobs:
         working-directory: plugins/speech
         run: pip install -r requirements.txt pytest pytest-cov
       - name: Run tests
+        if: github.event_name != 'push'
         working-directory: plugins/speech
         run: python -m pytest -q --cov=openpal_speech --cov=setup_plugin --cov-report=term-missing
       # The real decode path: downloads the `tiny` model (~75 MB) and pushes one
@@ -77,6 +90,7 @@ jobs:
       # `av.open(metadata_errors=…)` out from under faster-whisper 1.2.1 and
       # every dictation answered 500 while CI stayed green (OpenPal #186).
       - name: Transcribe real audio (decode path)
+        if: github.event_name != 'push'
         working-directory: plugins/speech
         env:
           OPENPAL_WHISPER_MODEL: tiny
