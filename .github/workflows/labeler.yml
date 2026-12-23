@@ -10,58 +10,104 @@
 #                               [no release] work; the gate still passes on
 #                               release-exempt paths or `[no release]`)
 #
-# Uses pull_request_target deliberately: the workflow runs in the BASE repo
-# context (write access to labels) and never checks out or executes PR code —
-# it only reads the title/body strings from the event payload.
+# GitHub's default Actions event policy blocks `pull_request_target` on public
+# repositories (issue #223), so this workflow runs from the default branch on
+# `workflow_run` after the unprivileged `pr-automation-trigger` signal. It never
+# checks out or executes PR code. The PR number comes from the completed run;
+# for a fork PR the API resolves it from the head commit. The title and body
+# are fetched fresh from the API, so an older run cannot apply a stale label
+# after a newer edit. The label write itself uses only `pull-requests: write`.
 name: labeler
 
 on:
-  pull_request_target:
-    types: [opened, edited, reopened, synchronize]
+  workflow_run:
+    workflows: ["pr-automation-trigger"]
+    types: [completed]
 
 permissions:
   contents: read
   pull-requests: write
 
+# Serialize evaluations for the same PR. Fork runs have no PR number in the
+# payload, so their head commit is the best available key.
+concurrency:
+  group: labeler-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
 jobs:
   release-label:
     name: "Apply release: label from the PR title"
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: "Apply the release: label"
         env:
           GH_TOKEN: ${{ github.token }}
-          # pull_request_target runs with an empty workspace (no checkout), so
-          # `gh` cannot resolve the repository from git — point it at the repo
-          # explicitly or every `gh pr …` call fails with "not a git repository".
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           set -euo pipefail
 
+          # Same-repository and Dependabot runs carry the PR number in the
+          # workflow_run payload. Fork runs leave it empty, so resolve the open
+          # PR from the head commit instead of trusting anything in the
+          # unprivileged signal workflow.
+          pr="$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")"
+          if [[ -z "$pr" ]]; then
+            candidates="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls?per_page=100")"
+            pr="$(jq -r --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" --arg head_repo "$HEAD_REPO" '
+              [.[]
+               | select(.state == "open"
+                        and .head.sha == $sha
+                        and .base.repo.full_name == $repo
+                        and (.head.repo.full_name // "") == $head_repo)]
+              | sort_by(.updated_at) | last | .number // empty' <<<"$candidates")"
+          fi
+          if [[ -z "$pr" ]]; then
+            echo "::notice::no open pull request matches ${HEAD_SHA} — nothing to label"
+            exit 0
+          fi
+
+          # Fetch the current PR rather than using fields from the triggering
+          # event: a title edit may have raced an earlier run, and a closed PR
+          # must not be labelled.
+          pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}")"
+          if [[ "$(jq -r '.state' <<<"$pr_json")" != "open" ]]; then
+            echo "::notice::PR #${pr} is no longer open — nothing to label"
+            exit 0
+          fi
+
+          title="$(jq -r '.title' <<<"$pr_json")"
+          body="$(jq -r '.body // ""' <<<"$pr_json")"
+
           # A title with `[no release]` opts out of a release (docs/RELEASING.md)
           # — never claim a bucket for it at the same time.
-          if grep -qi '\[no release\]' <<<"$TITLE"; then
+          if grep -qi '\[no release\]' <<<"$title"; then
             label=""
-          elif grep -qE '^[a-z][a-z-]*(\([^)]*\))?!:' <<<"$TITLE"; then
+          elif grep -qE '^[a-z][a-z-]*(\([^)]*\))?!:' <<<"$title"; then
             # Breaking: a `type!:` or `type(scope)!:` subject.
             label="release: major"
-          elif grep -qE '^BREAKING[ -]CHANGE:' <<<"$BODY"; then
+          elif grep -qE '^BREAKING[ -]CHANGE:' <<<"$body"; then
             label="release: major"
-          elif grep -qE '^feat(\([^)]*\))?:' <<<"$TITLE"; then
+          elif grep -qE '^feat(\([^)]*\))?:' <<<"$title"; then
             label="release: minor"
-          elif grep -qE '^fix(\([^)]*\))?:' <<<"$TITLE"; then
+          elif grep -qE '^fix(\([^)]*\))?:' <<<"$title"; then
             label="release: patch"
           else
             label=""
           fi
 
-          existing=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | map(select(startswith("release:"))) | join(",")')
-          if [[ -n "$existing" ]]; then
-            gh pr edit "$PR" --remove-label "$existing"
-          fi
-          if [[ -n "$label" ]]; then
-            gh pr edit "$PR" --add-label "$label"
+          # Keep a matching label in place; remove other release buckets and
+          # add the desired one. Each `gh pr edit` gets a plain label name.
+          while IFS= read -r existing; do
+            [[ -n "$existing" ]] || continue
+            if [[ "$existing" != "$label" ]]; then
+              gh pr edit "$pr" --remove-label "$existing"
+            fi
+          done < <(jq -r '.labels[].name | select(startswith("release:"))' <<<"$pr_json")
+
+          if [[ -n "$label" ]] && ! jq -e --arg label "$label" \
+              '[.labels[].name] | index($label) != null' >/dev/null <<<"$pr_json"; then
+            gh pr edit "$pr" --add-label "$label"
           fi

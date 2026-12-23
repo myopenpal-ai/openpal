@@ -1,0 +1,28 @@
+# Unprivileged signal for the PR automations (issue #223).
+#
+# GitHub's default Actions event policy blocks `pull_request_target` on public
+# repositories, so the labeler and Dependabot PR evaluation cannot use it.
+# This workflow runs on the ordinary `pull_request` event and does nothing but
+# complete: it has no checkout, no scripts, no secrets and no repository write
+# permissions. Its only purpose is to let the default-branch `workflow_run`
+# workflows react to PR metadata or head changes.
+#
+# A PR can edit this file in its own copy. That can only suppress the signal;
+# the privileged workflows never trust this run's contents. They resolve the
+# current PR through the GitHub API, and Dependabot's evaluator also verifies
+# the author there before it writes a verdict.
+name: pr-automation-trigger
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal PR automation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal
+        run: echo "PR metadata or head changed — waking the default-branch automations"

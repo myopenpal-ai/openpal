@@ -209,6 +209,7 @@ jobs:
         id: cascade
         if: steps.check.outputs.should_run == 'true' && steps.tag.outputs.created == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
