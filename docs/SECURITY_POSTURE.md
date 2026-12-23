@@ -6,7 +6,7 @@ even if CI is green. It complements [SECURITY.md](../SECURITY.md) (vulnerability
 reporting and product threat model) and [RELEASING.md](RELEASING.md) (release
 runbook).
 
-Last reviewed: 2026-11-20 (hosted runner inventory and the self-hosted runner rule).
+Last reviewed: 2026-12-23 (workflow guardrails, explicit release runners and the self-hosted runner rule).
 
 ---
 
@@ -26,7 +26,8 @@ normal PR.
 | The version gate and auto-bump **never execute the PR head's scripts** | `version-bump.yml` loads `scripts/check-version-bump.mjs` from the base commit it evaluates (`$BASE_SHA`) and runs that copy; `version-bump-autofix.yml` loads both `check-version-bump.mjs` and `bump-version.mjs` from the base branch (`origin/<base_ref>`). A PR that edits `scripts/` is release-exempt but cannot change its own gate or the bump CI applies to it. The PR-authored workflow YAML remains the separate trust problem tracked by #162 | 2026-12-05 |
 | The release credentials are **unreachable from `pull_request`/`merge_group`** | `RELEASE_PUSH_TOKEN` and `GIT_SIGNING_KEY` are environment secrets on `release-push` (`can_admins_bypass: false`, custom deployment branch policy `main` only); `version-bump-autofix.yml`, `rolling.yml`, and `make-release.yml` declare the environment and run on `main`, while `refs/pull/N/merge` and the merge-queue ref cannot deploy it; no repository-level copies remain | 2026-12-04 |
 | A push is only green once its downstream run/check **actually started**: tag and auto-bump writes verify the cascade instead of trusting the push's exit code (a `GITHUB_TOKEN` push starts no workflow and still exits 0 — issue #131) | `make-release.yml` / `rolling.yml` wait for the `portable` run on the new tag; `version-bump-autofix.yml` waits for the gate's re-triggered check on the new PR head; all three fail red naming the expected run | 2026-11-21 |
-| All third-party actions pinned to a full 40-char commit SHA | CI gate `action-pins` in `ci.yml` (fails any floating `@tag` ref) | 2026-11-15 |
+| All third-party actions pinned to a full 40-char commit SHA, with version comments that match the pinned commit | CI gate `action-pins` in `ci.yml`: floating `@tag` refs fail, and `scripts/check-workflows.mjs` resolves every `# vX.Y.Z` / `# branch @ YYYY-MM-DD` comment against the pinned SHA | 2026-11-15 |
+| Workflows pass static guardrails: Node comes from `.nvmrc`, every job has `timeout-minutes`, and remaining `-latest` runners are on the documented allowlist | `action-pins` in `ci.yml` runs `scripts/check-workflows.mjs`, pinned `actionlint` and pinned offline `zizmor` (accepted findings documented in `.github/zizmor.yml`) | 2026-12-23 |
 | Least-privilege `GITHUB_TOKEN`: `contents: read` default, `actions: write` only on the `frontend` job, `contents: write` + `deployments: write` only on `portable`'s `publish`/`smoke`/`discard` (`smoke` needs write to read the *draft* release it verifies — drafts 404 for read-only tokens), `engine-update`'s `publish`, and `publish-update-feeds` (`promote` needs `contents: write` to edit the release; its `engine` job needs `contents: write` + `deployments: write`); `actions: read` only on the tag-pushing workflows and `checks: read` only on `version-bump-autofix`, both for their cascade verification; `packages: read` only on `contract-smoke`, for its private GHCR contract double | `permissions:` in every workflow | 2026-11-19 |
 | Release signing keys scoped away from every non-release job | `TAURI_SIGNING_*` live on the `production-release` environment; `portable`'s `publish`, `engine-update`'s `publish`, and `publish-update-feeds`'s `engine` job target `environment: production-release` | 2026-11-19 |
 | A vanished update feed fails loudly instead of silently fail-opening | `feed-health.yml` checks the two public update feeds nightly: the app feed manifest and its advertised assets via `bundler feed-check`, and the engine feed URL returning 200; not a PR gate — it has no `pull_request`/`merge_group:` trigger and can never block the merge queue | 2026-12-23 |
@@ -54,13 +55,21 @@ labels (`portable.yml`'s `os_for`):
 | --- | --- | --- |
 | `macos-arm64` | `macos-15` | hosted arm64 |
 | `macos-x64` | `macos-15-intel` | hosted Intel |
-| `win-vulkan-x64` | `windows-latest` | hosted |
+| `win-vulkan-x64` | `windows-2025` | hosted |
 | `ubuntu-vulkan-x64` | `ubuntu-22.04` | hosted |
 | `ubuntu-vulkan-arm64` | `ubuntu-24.04-arm` | hosted |
 
 `macos-14` was retired on 2026-11-02; the live hosted arm64 labels are
 `macos-15` and `macos-26`. `macos-15-intel` is the hosted Intel image, not a
-self-hosted runner.
+self-hosted runner. `ubuntu-latest` currently resolves to Ubuntu 26.04 and
+`windows-latest` to Windows Server 2025, so release, cache-warming and
+ship-output jobs pin an explicit image: `ubuntu-24.04` (CI, portable
+prepare/ui/publish/promote/discard, tag workflows, engine feeds) and
+`windows-2025` (portable Windows build/smoke). Short-lived PR/automation jobs
+stay on `ubuntu-latest` (and notify-platforms' Windows job on
+`windows-latest`); every such use is on the allowlist in
+`scripts/check-workflows.mjs` and a new one fails the `action-pins` gate until
+it is deliberately documented here.
 
 If a self-hosted runner is ever added (issue #55), three rules hold:
 

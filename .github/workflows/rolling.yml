@@ -63,7 +63,8 @@ permissions:
 jobs:
   nightly:
     name: create b{N} nightly tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: release-push
     steps:
       # Cheapest possible skip: decide from the event payload before any
@@ -79,7 +80,7 @@ jobs:
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "workflow_dispatch — forcing a nightly for current main"
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-          elif echo "$HEAD_MESSAGE" | grep -q '\[no release\]'; then
+          elif grep -q '\[no release\]' <<<"$HEAD_MESSAGE"; then
             echo "commit message contains [no release] — skipping the nightly"
             echo "should_run=false" >> "$GITHUB_OUTPUT"
           else
@@ -97,10 +98,10 @@ jobs:
       # so the read-only tag/history reads below need no credential at all.
       - name: Checkout with full history
         if: steps.check.outputs.should_run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+          fetch-depth: 0
 
       # The v*/b* tag ruleset requires *signed* tags, so the tag is signed in
       # the runner with the dedicated GIT_SIGNING_KEY (public half registered
@@ -185,7 +186,7 @@ jobs:
               # Lost a race to the wire: the remote already has the tag even
               # though our local refs hadn't seen it yet. That's the same
               # "already shipped" outcome, not a failure.
-              if git ls-remote --tags token-origin "$tag" | grep -q "refs/tags/$tag"; then
+              if grep -q "refs/tags/$tag" <<<"$(git ls-remote --tags token-origin "$tag")"; then
                 echo "Remote already has ${tag} — treating as created."
                 echo "tag=$tag" >> "$GITHUB_OUTPUT"
                 echo "created=false" >> "$GITHUB_OUTPUT"
@@ -235,19 +236,23 @@ jobs:
 
       - name: Note the nightly tag
         if: steps.check.outputs.should_run == 'true'
+        env:
+          TAG_CREATED: ${{ steps.tag.outputs.created }}
+          TAG_NAME: ${{ steps.tag.outputs.tag }}
+          PORTABLE_URL: ${{ steps.cascade.outputs.portable_url }}
         run: |
-          if [[ "${{ steps.tag.outputs.created }}" == "true" ]]; then
-            cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## 🛰 Nightly tag ${{ steps.tag.outputs.tag }} pushed
+          if [[ "$TAG_CREATED" == "true" ]]; then
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## 🛰 Nightly tag ${TAG_NAME} pushed
 
-          The `portable` workflow is now running its canary build for this tag,
+          The \`portable\` workflow is now running its canary build for this tag,
           and will publish a **pre-release** (invisible to the auto-updater).
 
-          ${{ steps.cascade.outputs.portable_url }}
+          ${PORTABLE_URL}
           EOF
           else
-            cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Nightly tag ${{ steps.tag.outputs.tag }} already exists
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Nightly tag ${TAG_NAME} already exists
 
           No new tag was created — this commit's nightly was already shipped by
           an earlier run.

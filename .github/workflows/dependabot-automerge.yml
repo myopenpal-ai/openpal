@@ -30,18 +30,22 @@ on:
     - cron: "30 6 * * *"
   workflow_dispatch:
 
-# Least privilege: contents read for the base-ref checkout and the policy
-# fetch; pull-requests write to label and request auto-merge; issues write so
+# Least privilege: the workflow default only reads contents for the base-ref
+# checkout and policy fetch. Each job re-opens the writes its policy script
+# needs: pull-requests write to label and request auto-merge; issues write so
 # the verdict labels can be created if they ever go missing.
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
 
 jobs:
   evaluate:
     name: Dependabot auto-merge policy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request'
@@ -98,8 +102,9 @@ jobs:
       # repo's own tracked code, not PR content.
       - name: Check out the policy from main
         if: steps.target.outputs.proceed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: main
 
       - name: Run the policy engine
@@ -113,11 +118,17 @@ jobs:
   sweep:
     name: Sweep open Dependabot PRs
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
       - name: Check out main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: main
 
       - name: Evaluate every open Dependabot PR

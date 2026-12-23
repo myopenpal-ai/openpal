@@ -39,6 +39,7 @@ jobs:
     name: "Apply release: label from the PR title"
     if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: "Apply the release: label"
         env:

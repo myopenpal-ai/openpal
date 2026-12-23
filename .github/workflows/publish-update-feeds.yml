@@ -22,7 +22,7 @@
 # 2. `engine` (when `engine_refresh` is enabled) — the engine-feed bootstrap/
 #    refresh that engine-update.yml runs on the schedule. Both entry points
 #    call scripts/refresh-engine-feed.sh: `engine-feed-plan` then
-#    `fetch-engine` + `engine-manifest` per target on one ubuntu-latest job.
+#    `fetch-engine` + `engine-manifest` per target on one ubuntu-24.04 job.
 #    The loop is sequential because engine-manifest fetch-and-merges the
 #    whole manifest file, so concurrent legs would race and drop each other's
 #    entries. A pinned entry already current with its archive is skipped
@@ -82,7 +82,8 @@ jobs:
   # instead of silently doing nothing.
   validate:
     name: validate inputs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Require at least one operation
         env:
@@ -105,7 +106,8 @@ jobs:
     name: promote stable release + verify feed
     needs: validate
     if: inputs.promote_tag != ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -144,15 +146,17 @@ jobs:
             echo "$TAG is a draft, ready for validation."
           fi
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
         if: steps.state.outputs.should_promote == 'true'
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         if: steps.state.outputs.should_promote == 'true'
         with:
           toolchain: 1.100.0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.state.outputs.should_promote == 'true'
         with:
           key: publish-update-feeds-promote
@@ -242,7 +246,7 @@ jobs:
     name: refresh engine feed
     needs: validate
     if: inputs.engine_refresh == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Shared with engine-update.yml's publish job: both write the same rolling
     # release, so they must never interleave. Queue rather than cancel a run
     # that may be mid-upload.
@@ -257,20 +261,22 @@ jobs:
       deployments: write
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       # `master` pin + explicit `toolchain`, so neither half floats (issue #130;
       # see portable.yml's header note).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: publish-update-feeds-engine
 
@@ -279,8 +285,10 @@ jobs:
 
       - name: Refuse to publish from anything but main
         if: github.ref != 'refs/heads/main'
+        env:
+          REF: ${{ github.ref }}
         run: |
-          echo "::error::engine refresh publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${{ github.ref }}. Dispatch on main."
+          echo "::error::engine refresh publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${REF}. Dispatch on main."
           exit 1
 
       - name: Refresh engine feed

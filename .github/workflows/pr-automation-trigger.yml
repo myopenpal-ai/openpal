@@ -23,6 +23,7 @@ jobs:
   signal:
     name: Signal PR automation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Signal
         run: echo "PR metadata or head changed — waking the default-branch automations"
