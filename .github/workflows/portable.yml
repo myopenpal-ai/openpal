@@ -751,9 +751,12 @@ jobs:
           verified against the configured public key.
 
           To promote (make it visible to `/releases/latest`, and therefore to
-          users' in-app updater):
+          users' in-app updater), dispatch the guarded workflow:
 
-          `gh release edit ${{ github.ref_name }} --draft=false --repo myopenpal-ai/openpal`
+          `gh workflow run publish-update-feeds.yml -f promote_tag=${{ github.ref_name }} --repo myopenpal-ai/openpal`
+
+          It validates the Portable manifest and every attached asset before
+          promoting; do not edit the draft's visibility by hand.
           EOF
 
   # A failing smoke must not leave a half-verified draft around, and must not

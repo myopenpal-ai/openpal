@@ -583,19 +583,26 @@ keeps happening — do not re-cut to get a warm one.
 ### 5. Verify and promote
 
 - If every smoke leg passed, the final job's summary says **✓ Smoke passed —
-  promote** and prints the one command. Promote the draft — the only step
-  that makes the release live (until now `/releases/latest` deliberately
-  doesn't resolve to it, so no install auto-updates):
+  promote** and prints the one command. Promote the draft through the guarded
+  **`publish-update-feeds`** workflow (dispatch-only, no schedule) with
+  `promote_tag = vX.Y.Z` — this is the only supported way to make the release
+  live (until now `/releases/latest` deliberately doesn't resolve to it, so
+  no install auto-updates):
 
 ```bash
-gh release edit vX.Y.Z --draft=false --repo myopenpal-ai/openpal
+gh workflow run publish-update-feeds.yml \
+  -f promote_tag=vX.Y.Z --repo myopenpal-ai/openpal
 ```
 
-   Or skip the raw command: run the **`publish-update-feeds`** workflow
-   (dispatch-only, no schedule) with `promote_tag = vX.Y.Z`. It refuses
-   non-`v*` tags and pre-releases, treats an already-published tag as a
-   no-op, promotes the draft, then verifies both update feeds resolve — the
-   promote is still a deliberate human action, just scripted.
+   The workflow refuses non-`vX.Y.Z` stable tags, pre-releases and releases
+   that do not exist. It validates the draft's Portable manifest and proves
+   every advertised asset is attached to that draft **before** promoting;
+   a broken or incomplete draft stays a draft. Re-running it for an already
+   public release is a successful no-op that skips stale validation. After a
+   promotion it verifies the tag-specific feed and every advertised Portable
+   asset resolve, plus the engine feed. The promote is still a deliberate
+   human action, just guarded. Do not bypass the workflow by editing the
+   draft's visibility directly.
 
 - If any smoke leg failed, the run instead deletes the draft and its summary
   says **❌ Smoke failed — draft discarded**; **no promote instructions are
@@ -634,13 +641,18 @@ their release, so those are retired with an operator bypass ([Release tags are
 immovable](#release-tags-are-immovable)) or shipped by cutting the next
 version.
 
-### Full SKU (installed app) cuts
+### Future/manual Full SKU (installed app) additions — opt-in only
 
-The Portable pipeline above builds the no-install bundles in CI. The **Full
-SKU** — the signed/notarized `.app` + `.dmg` a user installs — is built and
-published from a machine (a Mac, per `crates/app/tauri.conf.json`'s
-`["app", "dmg"]` targets), per platform (a macOS Apple Silicon box produces
-the `darwin-aarch64` entry, an Intel one `darwin-x86_64`):
+The supported release contract is **Portable-only**. A manifest with no
+`platforms` block is valid and healthy, and neither `feed-health` nor the
+promotion workflow requires Full-SKU packages.
+
+The **Full SKU** — the signed/notarized `.app` + `.dmg` a user installs — is
+not built by Actions. It remains a future/manual opt-in: built and published
+from a machine (a Mac, per `crates/app/tauri.conf.json`'s `["app", "dmg"]`
+targets), per platform (a macOS Apple Silicon box produces the
+`darwin-aarch64` entry, an Intel one `darwin-x86_64`). If you add it manually,
+verify it explicitly with `--require-full`; default checks ignore `platforms`:
 
 1. Build, sign and notarize locally:
 
@@ -679,17 +691,21 @@ cargo run -p openpal-bundler -- manifest \
    `crates/app/tauri.conf.json` and fails rather than upload an archive the
    app would reject.
 
-3. Verify the draft feed carries both SKUs — a Portable-only `latest.json` is
-   exactly the shape that used to break every Full-SKU update (issue #176):
+3. Explicitly verify the Full additions in the draft feed. This is the opt-in
+   gate; the promote workflow checks only the Portable contract:
 
 ```bash
 gh release download vX.Y.Z --pattern latest.json --dir /tmp/feed
-cargo run -p openpal-bundler -- feed-check --manifest /tmp/feed/latest.json
+gh release view vX.Y.Z --json assets > /tmp/feed/assets.json
+cargo run -p openpal-bundler -- feed-check \
+  --manifest /tmp/feed/latest.json \
+  --require-full --tag vX.Y.Z --release-assets /tmp/feed/assets.json
 ```
 
-   It must report a Portable block plus Full packages for `darwin-aarch64`
-   and `darwin-x86_64`, with Tauri-format signatures. The promote workflow
-   runs this same gate and refuses to publish a draft that fails it.
+   With `--require-full` it must report Portable packages plus Full packages
+   for `darwin-aarch64` and `darwin-x86_64`, with Tauri-format signatures,
+   and every advertised URL attached to the draft. Without that flag a
+   Portable-only manifest is expected to pass.
 
 4. Verify end to end on each Full-SKU machine before promoting: install the
    cut, wait for the 5-second auto-check (or Settings → "Check for updates
@@ -697,8 +713,9 @@ cargo run -p openpal-bundler -- feed-check --manifest /tmp/feed/latest.json
    completes and the app relaunches on the new version, with no `404` /
    `update install failed` in the log.
 
-5. Promote the draft with the same command as the Portable cut (step 5
-   above) — one release carries both SKUs' artifacts and manifest blocks.
+5. Promote the draft through the guarded workflow as in step 5 of the stable
+   runbook. The workflow validates the Portable manifest and attached Portable
+   assets; one release then carries both SKUs' artifacts and manifest blocks.
 
 **Installs stuck on the broken feeds.** A Full install of `v0.6.0` or
 `v0.7.0` cannot fix itself through the updater: those builds shipped the

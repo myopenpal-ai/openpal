@@ -269,11 +269,13 @@ enum Command {
         #[arg(long)]
         engine_tag: Option<String>,
     },
-    /// Fail unless the app update feed has the shape both SKUs need: a
-    /// Portable block, and a Full `platforms` entry for every target (default:
-    /// both macOS arches) with a Tauri-format signature. Also proves the
-    /// compiled `plugins.updater.pubkey` parses in both consumers' formats and,
-    /// with `--feed-url`, that every advertised Full URL resolves.
+    /// Fail unless the app update feed satisfies the Portable-only contract:
+    /// a non-empty `portable` block of known targets, each with a URL, SHA-256,
+    /// and minisign signature Portable can decode. With `--feed-url`, every
+    /// advertised asset URL must resolve. With `--manifest --tag
+    /// --release-assets`, every advertised URL must be attached to that draft
+    /// release. A `platforms` block is ignored unless `--require-full` opts
+    /// into the manual/future Full-SKU check.
     FeedCheck {
         /// Live feed to download and inspect (probes each advertised URL).
         #[arg(long, conflicts_with = "manifest")]
@@ -281,10 +283,22 @@ enum Command {
         /// Local `latest.json` (e.g. a draft) to inspect without probing.
         #[arg(long, conflicts_with = "feed_url")]
         manifest: Option<PathBuf>,
-        /// Platform key the feed must carry; repeat or comma-separate.
-        /// Defaults to `darwin-aarch64,darwin-x86_64`.
-        #[arg(long = "target", value_delimiter = ',')]
+        /// Also require a non-empty Full `platforms` block with a package for
+        /// every `--target` (default: both macOS arches).
+        #[arg(long)]
+        require_full: bool,
+        /// Full-SKU platform key the feed must carry; repeat or comma-separate.
+        /// Requires `--require-full`; defaults to the two macOS arches.
+        #[arg(long = "target", value_delimiter = ',', requires = "require_full")]
         targets: Vec<String>,
+        /// Release tag whose attached assets must match the manifest URLs.
+        /// Only for a local draft check; pass with `--release-assets`.
+        #[arg(long)]
+        tag: Option<String>,
+        /// JSON from `gh release view <tag> --json assets`, used to prove each
+        /// advertised manifest URL is attached to that draft release.
+        #[arg(long)]
+        release_assets: Option<PathBuf>,
         /// `tauri.conf.json` to read the compiled pubkey from. Defaults to the
         /// repo's `crates/app/tauri.conf.json`.
         #[arg(long)]
@@ -397,12 +411,18 @@ fn main() -> anyhow::Result<()> {
         Command::FeedCheck {
             feed_url,
             manifest,
+            require_full,
             targets,
+            tag,
+            release_assets,
             config,
         } => feed_check::run(
             feed_url.as_deref(),
             manifest.as_deref(),
+            require_full,
             &targets,
+            tag.as_deref(),
+            release_assets.as_deref(),
             config.as_deref(),
         ),
     }

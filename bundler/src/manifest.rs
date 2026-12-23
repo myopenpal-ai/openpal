@@ -1,5 +1,6 @@
 //! `manifest`: sign Portable and Full-SKU release artifacts and publish/merge
-//! `latest.json` — the file OpenPal's auto-updater checks (both SKUs; see
+//! `latest.json` — the file OpenPal's auto-updater checks (the supported
+//! contract is Portable-only; Full SKU is optional/future — see
 //! `crates/core/src/update.rs`). Shells out to the Tauri CLI (`npx tauri
 //! signer sign`) for signing and `gh` for the GitHub Release, matching this
 //! crate's existing "shell out to standard tooling" convention.
@@ -28,8 +29,9 @@
 //! A release created here (because `tag` doesn't have one yet) is a
 //! **draft** for `--kind stable` — deliberately: `/releases/latest` never
 //! resolves to a draft or pre-release, so publishing stays inert until a
-//! human promotes it (`gh release edit <tag> --draft=false`), matching the
-//! plan's soft-launch gate for the very first auto-updatable release. A
+//! human promotes it through the guarded `publish-update-feeds` workflow,
+//! matching the plan's soft-launch gate for the very first auto-updatable
+//! release. A
 //! `--kind nightly` run instead creates a **pre-release** whose manifest
 //! version is `X.Y.Z+b{N}` semver build metadata — the rolling track's
 //! canary builds (`b*` tags), which `/releases/latest` also ignores, so no
