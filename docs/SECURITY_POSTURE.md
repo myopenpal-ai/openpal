@@ -35,6 +35,7 @@ normal PR.
 | A release tag is only signed if its commit is an ancestor of `main` | `publish` job, `Verify the tag is an ancestor of main` step | 2026-11-15 |
 | Secret scanning (incl. push protection) + dependabot security updates + automated security fixes | repo → Settings → Code security and analysis | 2026-11-15 |
 | Dependabot PRs auto-merge only when `.github/dependabot-policy.json` passes them (known publisher, allowlisted, not blocklisted, patch/minor incl. 0.x, release age within its window); a daily sweep re-evaluates every open Dependabot PR | workflow `dependabot-automerge.yml` + engine `scripts/dependabot-policy.sh`, single source of truth `.github/dependabot-policy.json` (trusted publishers / allowlist / blocklist / windows) | 2026-11-15 |
+| PR label and Dependabot verdict writes **never execute PR code or use `pull_request_target`** (blocked by GitHub's default public-repo policy — issue #223) | `pr-automation-trigger.yml` is an unprivileged `pull_request` signal with no checkout or secrets; the default-branch `workflow_run` workflows `labeler.yml` and `dependabot-automerge.yml` resolve the current PR and its author through the API, and Dependabot checks out only `main` to run the policy script | 2026-12-23 |
 | Routine dependency updates batch into one grouped weekly PR per ecosystem; security-only updates stay individual and fast-laned | `.github/dependabot.yml` `groups.*` with `applies-to: version-updates` | 2026-11-15 |
 
 > **On the free plan**, `secret_scanning_non_provider_patterns` and

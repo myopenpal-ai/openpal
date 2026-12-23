@@ -6,10 +6,12 @@
 # already batched by dependabot.yml's groups (`applies-to: version-updates`);
 # this workflow only GATES. Design notes:
 #
-#   * `pull_request_target`: base-repo context (write perms for labels/merge)
-#     and deliberately never checks out or executes PR code — the checkout is
-#     pinned to the base ref and only used to reach the repo's own policy
-#     script (labeler.yml is the same pattern; docs/SECURITY_POSTURE.md).
+#   * PR evaluation runs on `workflow_run` after the unprivileged
+#     `pr-automation-trigger` signal. GitHub's default Actions event policy
+#     blocks `pull_request_target` on public repositories (issue #223). This
+#     default-branch workflow never checks out or executes PR code: it resolves
+#     the current PR through the API, verifies the Dependabot author there,
+#     checks out only `main`'s policy script and applies the verdict.
 #   * No third-party actions: `gh` + `curl` + `jq` + `python3` only, so the
 #     `action-pins` gate has nothing to scan.
 #   * The daily sweep re-evaluates every open Dependabot PR, which is what
@@ -21,8 +23,9 @@
 name: dependabot-automerge
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: ["pr-automation-trigger"]
+    types: [completed]
   schedule:
     - cron: "30 6 * * *"
   workflow_dispatch:
@@ -40,27 +43,72 @@ jobs:
     name: Dependabot auto-merge policy
     runs-on: ubuntu-latest
     if: >-
-      github.event_name != 'schedule' &&
-      (github.event.pull_request.user.login == 'app/dependabot' ||
-       github.event.pull_request.user.login == 'dependabot[bot]')
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request'
     steps:
-      # Base branch only — never the PR head. The policy script is the repo's
-      # own tracked code, not PR content. Check out the base ref NAME (latest),
-      # not the historical base.sha: a stale base.sha (e.g. a Dependabot PR
-      # opened before the policy landed) has no policy script in it, which
-      # hard-fails the job with 127 before any verdict is recorded. base.ref
-      # always resolves to the current policy.
-      - name: Check out the base ref (never PR code)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-        with:
-          ref: ${{ github.event.pull_request.base.ref || 'main' }}
-
-      - name: Run the policy engine
+      # Resolve and verify the PR before touching a checkout. Every ordinary
+      # PR triggers the unprivileged signal, so most runs stop here. The
+      # policy script checks the author again when it evaluates.
+      - name: Resolve the Dependabot PR
+        id: target
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: bash .github/scripts/dependabot-policy.sh --pr "$PR"
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+
+          pr="$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")"
+          if [[ -z "$pr" ]]; then
+            candidates="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls?per_page=100")"
+            pr="$(jq -r --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" --arg head_repo "$HEAD_REPO" '
+              [.[]
+               | select(.state == "open"
+                        and .head.sha == $sha
+                        and .base.repo.full_name == $repo
+                        and (.head.repo.full_name // "") == $head_repo)]
+              | sort_by(.updated_at) | last | .number // empty' <<<"$candidates")"
+          fi
+          if [[ -z "$pr" ]]; then
+            echo "::notice::no open pull request matches ${HEAD_SHA} — nothing to evaluate"
+            exit 0
+          fi
+
+          # Fresh API state, not the triggering event: closed PRs are ignored
+          # and the author is GitHub's own, not a value from the signal.
+          pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}")"
+          if [[ "$(jq -r '.state' <<<"$pr_json")" != "open" ]]; then
+            echo "::notice::PR #${pr} is no longer open — nothing to evaluate"
+            exit 0
+          fi
+          author="$(jq -r '.user.login' <<<"$pr_json")"
+          case "$author" in
+            app/dependabot|dependabot[bot]) ;;
+            *)
+              echo "::notice::PR #${pr} is authored by '${author}', not Dependabot — nothing to evaluate"
+              exit 0
+              ;;
+          esac
+
+          echo "pr=${pr}" >> "$GITHUB_OUTPUT"
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+      # Default branch only — never the PR head. The policy script is the
+      # repo's own tracked code, not PR content.
+      - name: Check out the policy from main
+        if: steps.target.outputs.proceed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: main
+
+      - name: Run the policy engine
+        if: steps.target.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ steps.target.outputs.pr }}
+        run: bash .github/scripts/dependabot-policy.sh --pr "$PR" --ref main
 
   sweep:
     name: Sweep open Dependabot PRs
