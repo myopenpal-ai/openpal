@@ -1,20 +1,29 @@
-//! `feed-check`: prove the published app update feed is usable by *both*
-//! SKUs before (and after) a stable cut goes live.
+//! `feed-check`: prove the published app update feed satisfies the release
+//! contract before (and after) a stable cut goes live.
 //!
-//! `feed-health.yml` used to assert only that `latest.json` returned HTTP 200,
-//! so a Portable-only feed (no `platforms` block) stayed green while every
-//! Full-SKU update check failed. This command checks the invariants that
-//! actually matter:
+//! The supported contract is **Portable-only**:
 //!
-//! - the manifest parses and still carries the Portable block (the channel
-//!   most users are on),
-//! - every required Full target (default: both macOS arches) has a non-empty
-//!   URL and a signature in the format `tauri-plugin-updater` consumes (the
-//!   BASE64 `.sig` blob, not the decoded minisign text),
-//! - the compiled `plugins.updater.pubkey` parses the way both consumers read
-//!   it: Tauri's `.pub`-file format and Portable's bare `RW…` line,
-//! - with `--feed-url`, every advertised Full URL resolves (a deleted asset
-//!   would otherwise 404 one architecture's install).
+//! - the manifest parses and carries a non-empty `portable` block of known
+//!   targets, each with a URL, SHA-256, and a minisign signature Portable can
+//!   decode,
+//! - the compiled `plugins.updater.pubkey` parses in both consumers' formats
+//!   (so a future Full-SKU cut does not need a key-format change),
+//! - with `--feed-url`, every advertised Portable URL resolves (a deleted
+//!   asset would otherwise 404 that platform's update),
+//! - with `--manifest --tag --release-assets`, every advertised URL is the
+//!   exact download URL of an asset attached to that draft release, so a
+//!   missing or mispointed asset is caught before promotion.
+//!
+//! A `platforms` block is not part of the current contract, so its presence,
+//! absence, or contents do not affect a default check. `--require-full`
+//! explicitly opts into the manual/future Full-SKU checks: a non-empty
+//! `platforms` block with a Tauri-format package for every required target
+//! (default: both macOS arches), plus the same URL resolution checks.
+//!
+//! Signature checks prove consumer-compatible encoding, not that the bytes
+//! match: downloading every archive would be too expensive for a nightly
+//! alarm. The smoke gate verifies the real signature against the artifact
+//! before a draft can be promoted, and the app verifies it again on download.
 //!
 //! `--manifest` inspects a local file (a draft's `latest.json`) without
 //! probing, because draft assets need an authenticated API download.
@@ -27,19 +36,36 @@ use base64::Engine as _;
 use minisign_verify::Signature;
 use serde_json::Value;
 
+use crate::manifest::portable_targets;
 use crate::{paths, pubkey};
 
 /// The two macOS Full-SKU legs docs/RELEASING.md tells operators to build.
-const DEFAULT_TARGETS: &[&str] = &["darwin-aarch64", "darwin-x86_64"];
+const DEFAULT_FULL_TARGETS: &[&str] = &["darwin-aarch64", "darwin-x86_64"];
 
 pub fn run(
     feed_url: Option<&str>,
     manifest: Option<&Path>,
+    require_full: bool,
     targets: &[String],
+    tag: Option<&str>,
+    release_assets: Option<&Path>,
     config: Option<&Path>,
 ) -> anyhow::Result<()> {
+    if !targets.is_empty() && !require_full {
+        bail!("--target customizes the Full-SKU check and requires --require-full");
+    }
+    if tag.is_some() != release_assets.is_some() {
+        bail!("--tag and --release-assets must be passed together");
+    }
+    if feed_url.is_some() && (tag.is_some() || release_assets.is_some()) {
+        bail!("--tag and --release-assets only apply to a local --manifest draft check");
+    }
+
     let required: Vec<String> = if targets.is_empty() {
-        DEFAULT_TARGETS.iter().map(|t| (*t).to_string()).collect()
+        DEFAULT_FULL_TARGETS
+            .iter()
+            .map(|t| (*t).to_string())
+            .collect()
     } else {
         targets.to_vec()
     };
@@ -73,29 +99,113 @@ pub fn run(
 
     let value: Value =
         serde_json::from_str(&raw).with_context(|| format!("{source} is not valid JSON"))?;
-    let packages = validate_shape(&value, &required)?;
+    let checked = validate_manifest(&value, require_full, &required)?;
     println!(
-        "✓ {source}: Portable block present; Full packages for {}",
-        required.join(", ")
+        "✓ {source}: Portable packages for {}",
+        checked
+            .portable
+            .iter()
+            .map(|p| p.target.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
-    for package in &packages {
-        validate_tauri_signature(&package.signature).with_context(|| {
+    if require_full {
+        println!("✓ {source}: Full packages for {}", required.join(", "));
+    } else if value.get("platforms").is_some() {
+        println!("• {source}: platforms block present but not checked (Portable-only contract)");
+    }
+
+    if let Some(assets_path) = release_assets {
+        let assets_raw = std::fs::read_to_string(assets_path)
+            .with_context(|| format!("failed to read {}", assets_path.display()))?;
+        let assets_value: Value = serde_json::from_str(&assets_raw)
+            .with_context(|| format!("{} is not valid JSON", assets_path.display()))?;
+        let assets = parse_release_assets(&assets_value)?;
+        validate_release_assets(&checked, &assets).with_context(|| {
             format!(
-                "{}'s platforms signature is not Tauri-format",
-                package.target
+                "the manifest does not match release {}'s attached assets",
+                tag.unwrap_or("<unknown>")
             )
         })?;
+        println!(
+            "✓ every advertised asset URL belongs to release {}",
+            tag.unwrap_or("<unknown>")
+        );
     }
-    println!("✓ every Full signature is a BASE64 minisign .sig blob");
 
     if feed_url.is_some() {
-        for package in &packages {
-            probe(&package.target, &package.url)?;
-            println!("✓ {} artifact resolves: {}", package.target, package.url);
+        for package in checked.all_packages() {
+            probe(&package.label(), package.url())?;
+            println!("✓ {} artifact resolves: {}", package.label(), package.url());
         }
     }
 
     Ok(())
+}
+
+/// A checked Portable package.
+#[derive(Debug)]
+struct PortablePackage {
+    target: String,
+    url: String,
+}
+
+impl PortablePackage {
+    fn label(&self) -> String {
+        format!("Portable {}", self.target)
+    }
+}
+
+/// A checked Full-SKU package.
+#[derive(Debug)]
+struct FullPackage {
+    target: String,
+    url: String,
+}
+
+impl FullPackage {
+    fn label(&self) -> String {
+        format!("Full {}", self.target)
+    }
+}
+
+/// What the requested contract checked. `full` is empty unless
+/// `--require-full` was passed.
+#[derive(Debug)]
+struct CheckedFeed {
+    portable: Vec<PortablePackage>,
+    full: Vec<FullPackage>,
+}
+
+impl CheckedFeed {
+    fn all_packages(&self) -> Vec<AdvertisedPackage<'_>> {
+        self.portable
+            .iter()
+            .map(AdvertisedPackage::Portable)
+            .chain(self.full.iter().map(AdvertisedPackage::Full))
+            .collect()
+    }
+}
+
+enum AdvertisedPackage<'a> {
+    Portable(&'a PortablePackage),
+    Full(&'a FullPackage),
+}
+
+impl AdvertisedPackage<'_> {
+    fn label(&self) -> String {
+        match self {
+            Self::Portable(package) => package.label(),
+            Self::Full(package) => package.label(),
+        }
+    }
+
+    fn url(&self) -> &str {
+        match self {
+            Self::Portable(package) => &package.url,
+            Self::Full(package) => &package.url,
+        }
+    }
 }
 
 /// Read `plugins.updater.pubkey` from a `tauri.conf.json`-shaped file.
@@ -122,24 +232,19 @@ fn validate_pubkey(config_value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One Full-SKU package the feed must advertise.
-#[derive(Debug)]
-struct FullPackage {
-    target: String,
-    url: String,
-    signature: String,
-}
-
-/// Validate the manifest's shape and return each required Full package.
-/// Messages name the release's actual keys so a failure is actionable.
-fn validate_shape(value: &Value, required: &[String]) -> anyhow::Result<Vec<FullPackage>> {
+/// Validate the manifest against the selected contract. The Full block is
+/// deliberately ignored unless `require_full` is true: it is opt-in, not part
+/// of the current release contract.
+fn validate_manifest(
+    value: &Value,
+    require_full: bool,
+    required_full: &[String],
+) -> anyhow::Result<CheckedFeed> {
     value["version"]
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| anyhow!("the manifest has no non-empty \"version\""))?;
 
-    // The stable feed must keep serving Portable installs; a Full-only cut
-    // would otherwise silently strand them (docs/RELEASING.md).
     let portable = value["portable"].as_object().ok_or_else(|| {
         anyhow!(
             "the manifest has no \"portable\" block — this stable feed would strand every \
@@ -150,20 +255,64 @@ fn validate_shape(value: &Value, required: &[String]) -> anyhow::Result<Vec<Full
         bail!("the manifest's \"portable\" block is empty — Portable installs cannot update");
     }
 
+    let known_targets = portable_targets();
+    let mut portable_packages = Vec::with_capacity(portable.len());
+    for (target, entry) in portable {
+        if !known_targets.contains(&target.as_str()) {
+            bail!(
+                "the manifest has an unknown Portable target \"{target}\" (known: {})",
+                known_targets.join(", ")
+            );
+        }
+        let url = entry["url"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| anyhow!("the Portable {target} entry has no url"))?;
+        let sha256 = entry["sha256"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("the Portable {target} entry has no sha256"))?;
+        validate_sha256(sha256)
+            .with_context(|| format!("the Portable {target} sha256 is not valid"))?;
+        let signature = entry["signature"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("the Portable {target} entry has no signature"))?;
+        validate_portable_signature(signature)
+            .with_context(|| format!("the Portable {target} signature is not usable"))?;
+        portable_packages.push(PortablePackage {
+            target: target.clone(),
+            url: url.to_string(),
+        });
+    }
+
+    let full_packages = if require_full {
+        validate_full_platforms(value, required_full)?
+    } else {
+        Vec::new()
+    };
+
+    Ok(CheckedFeed {
+        portable: portable_packages,
+        full: full_packages,
+    })
+}
+
+fn validate_full_platforms(value: &Value, required: &[String]) -> anyhow::Result<Vec<FullPackage>> {
     let platforms = value["platforms"].as_object().ok_or_else(|| {
         anyhow!(
-            "the manifest has no \"platforms\" block — this is a Portable-only feed, so \
-             Full-SKU installs cannot update (docs/RELEASING.md → Full SKU cuts)"
+            "--require-full was requested, but the manifest has no \"platforms\" block \
+             (docs/RELEASING.md → Future/manual Full SKU additions)"
         )
     })?;
     if platforms.is_empty() {
         bail!(
-            "the manifest's \"platforms\" block is empty — no Full-SKU install can update \
-             (docs/RELEASING.md → Full SKU cuts)"
+            "--require-full was requested, but the manifest's \"platforms\" block is empty \
+             (docs/RELEASING.md → Future/manual Full SKU additions)"
         );
     }
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(required.len());
     for target in required {
         let entry = platforms.get(target).ok_or_else(|| {
             let known: Vec<&str> = platforms.keys().map(String::as_str).collect();
@@ -185,14 +334,23 @@ fn validate_shape(value: &Value, required: &[String]) -> anyhow::Result<Vec<Full
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("the {target} platforms entry has no signature"))?;
+        validate_tauri_signature(signature)
+            .with_context(|| format!("{target}'s platforms signature is not Tauri-format"))?;
         out.push(FullPackage {
             target: target.clone(),
             url: url.to_string(),
-            signature: signature.to_string(),
         });
     }
-
     Ok(out)
+}
+
+/// Portable passes the signature string straight to `Signature::decode`; it is
+/// the four-line minisign text, not the BASE64 `.sig` blob Full uses.
+fn validate_portable_signature(signature: &str) -> anyhow::Result<()> {
+    Signature::decode(signature).context(
+        "not a raw minisign signature — did the generator write the BASE64 .sig blob instead?",
+    )?;
+    Ok(())
 }
 
 /// Parse a `platforms.signature` exactly as `tauri-plugin-updater` does:
@@ -206,6 +364,74 @@ fn validate_tauri_signature(signature: &str) -> anyhow::Result<()> {
         .context("BASE64 does not decode to UTF-8 (not a .sig blob)")?;
     Signature::decode(text).context("the decoded text is not a minisign signature")?;
     Ok(())
+}
+
+fn validate_sha256(value: &str) -> anyhow::Result<()> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("expected 64 hexadecimal characters, got {value:?}");
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ReleaseAsset {
+    name: String,
+    url: String,
+}
+
+/// Parse `gh release view <tag> --json assets` (or just its `assets` array).
+fn parse_release_assets(value: &Value) -> anyhow::Result<Vec<ReleaseAsset>> {
+    let entries = value["assets"]
+        .as_array()
+        .or_else(|| value.as_array())
+        .ok_or_else(|| anyhow!("expected an object with an \"assets\" array, or an array"))?;
+    let mut out = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let name = entry["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("assets[{index}] has no non-empty name"))?;
+        let url = entry["url"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("asset {name:?} has no non-empty url"))?;
+        out.push(ReleaseAsset {
+            name: name.to_string(),
+            url: url.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Prove each advertised URL is exactly the download URL of an asset attached
+/// to the release being verified. Comparing the whole URL (not just the file
+/// name) catches a manifest that still points at another tag.
+fn validate_release_assets(checked: &CheckedFeed, assets: &[ReleaseAsset]) -> anyhow::Result<()> {
+    for package in checked.all_packages() {
+        let url = package.url();
+        if assets.iter().any(|asset| asset.url == url) {
+            continue;
+        }
+        let advertised_name = url_file_name(url);
+        if let Some(asset) = assets.iter().find(|asset| asset.name == advertised_name) {
+            bail!(
+                "{} advertises {url}, which is not attached to this release; \
+                 the attached asset {advertised_name:?} is at {}",
+                package.label(),
+                asset.url
+            );
+        }
+        bail!(
+            "{} advertises {url}, but this release has no attached asset named {advertised_name:?}",
+            package.label()
+        );
+    }
+    Ok(())
+}
+
+fn url_file_name(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn fetch(url: &str) -> anyhow::Result<String> {
@@ -225,7 +451,7 @@ fn fetch(url: &str) -> anyhow::Result<String> {
 
 /// A one-byte ranged GET: proves the asset exists without downloading a
 /// potentially hundreds-of-MB archive.
-fn probe(target: &str, url: &str) -> anyhow::Result<()> {
+fn probe(label: &str, url: &str) -> anyhow::Result<()> {
     let status = Command::new("curl")
         .args([
             "-fsSL",
@@ -242,7 +468,7 @@ fn probe(target: &str, url: &str) -> anyhow::Result<()> {
         .status()
         .context("failed to run curl — is it installed and on PATH?")?;
     if !status.success() {
-        bail!("{target}'s advertised Full URL does not resolve: {url}");
+        bail!("{label}'s advertised URL does not resolve: {url}");
     }
     Ok(())
 }
@@ -259,19 +485,25 @@ RUQeXjZl0LQ1Cy/o/W+I+NAhtmBqhoYbxs4jcrghWYDusqdI6pyShw+hXxKNaxxybtWIJT/EBQPGzXgu
 trusted comment: timestamp:1794749128\tfile:OpenPal-portable-macos-arm64.zip\n\
 pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eurCgwFCQ==\n";
 
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     fn sig_blob() -> String {
         base64::engine::general_purpose::STANDARD.encode(SIG_TEXT.as_bytes())
+    }
+
+    fn portable_entry(target: &str) -> Value {
+        json!({
+            "url": format!("https://example.test/OpenPal-portable-{target}.zip"),
+            "sha256": SHA,
+            "signature": SIG_TEXT,
+        })
     }
 
     fn portable_only() -> Value {
         json!({
             "version": "9.9.9",
             "portable": {
-                "macos-arm64": {
-                    "url": "https://example.test/OpenPal-portable-macos-arm64.zip",
-                    "sha256": "deadbeef",
-                    "signature": "untrusted comment: signature\nAAA\n"
-                }
+                "macos-arm64": portable_entry("macos-arm64"),
             }
         })
     }
@@ -289,52 +521,109 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
                 "signature": sig_blob(),
             });
         }
-        json!({
-            "version": "9.9.9",
-            "portable": {
-                "macos-arm64": {
-                    "url": "https://example.test/OpenPal-portable-macos-arm64.zip",
-                    "sha256": "deadbeef",
-                    "signature": "untrusted comment: signature\nAAA\n"
-                }
-            },
-            "platforms": platforms,
-        })
+        let mut manifest = portable_only();
+        manifest["platforms"] = platforms;
+        manifest
     }
 
     fn macos_targets() -> Vec<String> {
-        DEFAULT_TARGETS.iter().map(|t| (*t).to_string()).collect()
+        DEFAULT_FULL_TARGETS
+            .iter()
+            .map(|t| (*t).to_string())
+            .collect()
     }
 
     #[test]
-    fn a_portable_only_manifest_is_rejected() {
-        let err = validate_shape(&portable_only(), &macos_targets()).unwrap_err();
-        assert!(
-            err.to_string().contains("platforms"),
-            "error must name the missing block: {err}"
-        );
+    fn a_valid_portable_only_manifest_passes_by_default() {
+        let checked = validate_manifest(&portable_only(), false, &macos_targets()).unwrap();
+        assert_eq!(checked.portable.len(), 1);
+        assert_eq!(checked.portable[0].target, "macos-arm64");
+        assert!(checked.full.is_empty());
     }
 
     #[test]
-    fn a_full_manifest_with_both_macos_entries_passes() {
-        let packages = validate_shape(&full(true), &macos_targets()).unwrap();
-        assert!(packages.iter().any(|p| p.target == "darwin-aarch64"));
-        assert!(packages.iter().any(|p| p.target == "darwin-x86_64"));
+    fn an_optional_full_block_is_ignored_without_require_full() {
+        let checked = validate_manifest(&full(false), false, &macos_targets()).unwrap();
+        assert!(checked.full.is_empty());
     }
 
     #[test]
-    fn a_missing_macos_arch_is_named() {
-        let err = validate_shape(&full(false), &macos_targets()).unwrap_err();
-        assert!(
-            err.to_string().contains("darwin-x86_64"),
-            "error must name the missing target: {err}"
-        );
+    fn a_missing_portable_block_is_rejected() {
+        let err =
+            validate_manifest(&json!({"version": "9.9.9"}), false, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("portable"), "{err}");
     }
 
     #[test]
-    fn a_decoded_signature_is_rejected() {
-        // The pre-fix bundler wrote the decoded four-line text; the plugin
-        // BASE64-decodes this field, so that shape must fail.
+    fn an_empty_portable_block_is_rejected() {
+        let err = validate_manifest(
+            &json!({"version": "9.9.9", "portable": {}}),
+            false,
+            &macos_targets(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn portable_entries_need_a_url_sha256_and_signature() {
+        for field in ["url", "sha256", "signature"] {
+            let mut manifest = portable_only();
+            manifest["portable"]["macos-arm64"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let err = validate_manifest(&manifest, false, &macos_targets()).unwrap_err();
+            assert!(err.to_string().contains(field), "missing {field}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_bad_portable_sha256_is_rejected() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64"]["sha256"] = json!("deadbeef");
+        let err = validate_manifest(&manifest, false, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("sha256"), "{err}");
+    }
+
+    #[test]
+    fn a_base64_wrapped_portable_signature_is_rejected() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64"]["signature"] = json!(sig_blob());
+        let err = validate_manifest(&manifest, false, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("signature"), "{err}");
+    }
+
+    #[test]
+    fn a_known_portable_target_is_not_enough_if_an_unknown_one_is_advertised() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64-typo"] = portable_entry("macos-arm64-typo");
+        let err = validate_manifest(&manifest, false, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("unknown Portable target"), "{err}");
+    }
+
+    #[test]
+    fn a_full_manifest_with_both_macos_entries_passes_when_required() {
+        let checked = validate_manifest(&full(true), true, &macos_targets()).unwrap();
+        assert_eq!(checked.portable.len(), 1);
+        assert!(checked.full.iter().any(|p| p.target == "darwin-aarch64"));
+        assert!(checked.full.iter().any(|p| p.target == "darwin-x86_64"));
+    }
+
+    #[test]
+    fn require_full_rejects_a_portable_only_manifest() {
+        let err = validate_manifest(&portable_only(), true, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("platforms"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_macos_arch_is_named_when_full_is_required() {
+        let err = validate_manifest(&full(false), true, &macos_targets()).unwrap_err();
+        assert!(err.to_string().contains("darwin-x86_64"), "{err}");
+    }
+
+    #[test]
+    fn a_decoded_signature_is_rejected_as_a_full_signature() {
         assert!(validate_tauri_signature(SIG_TEXT).is_err());
         assert!(validate_tauri_signature(&sig_blob()).is_ok());
     }
@@ -345,5 +634,56 @@ pPvxUtM3ZOFeC8+YwSui29fEN9fceotapUFSFxZZ8jr/HFUdcB4T+00LnuWy/JmYOd+ghXtLpP+a1eur
         const TAURI: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgNzc3OTU1NEM1Mzk3Q0YwOApSV1FJejVkVFRGVjVkK3FCNS9kYk1KMTNYaDd1UVpsSEhiNkhZYXZ3V2xWb0pWQ1EwQ010SExSaQo=";
         assert!(validate_pubkey(RAW).is_err(), "the pre-fix value must fail");
         assert!(validate_pubkey(TAURI).is_ok());
+    }
+
+    fn release_asset(name: &str, tag: &str) -> Value {
+        json!({
+            "name": name,
+            "url": format!("https://github.com/myopenpal-ai/openpal/releases/download/{tag}/{name}"),
+        })
+    }
+
+    #[test]
+    fn a_draft_manifest_passes_when_every_url_is_an_attached_asset() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64"]["url"] = json!(
+            "https://github.com/myopenpal-ai/openpal/releases/download/v9.9.9/OpenPal-portable-macos-arm64.zip"
+        );
+        let checked = validate_manifest(&manifest, false, &macos_targets()).unwrap();
+        let assets = parse_release_assets(&json!({
+            "assets": [release_asset("OpenPal-portable-macos-arm64.zip", "v9.9.9")]
+        }))
+        .unwrap();
+        validate_release_assets(&checked, &assets).unwrap();
+    }
+
+    #[test]
+    fn a_draft_manifest_with_a_missing_attached_asset_is_rejected() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64"]["url"] = json!(
+            "https://github.com/myopenpal-ai/openpal/releases/download/v9.9.9/OpenPal-portable-macos-arm64.zip"
+        );
+        let checked = validate_manifest(&manifest, false, &macos_targets()).unwrap();
+        let assets = parse_release_assets(&json!({"assets": []})).unwrap();
+        let err = validate_release_assets(&checked, &assets).unwrap_err();
+        assert!(err.to_string().contains("no attached asset"), "{err}");
+    }
+
+    #[test]
+    fn a_draft_manifest_pointing_at_another_tag_is_rejected() {
+        let mut manifest = portable_only();
+        manifest["portable"]["macos-arm64"]["url"] = json!(
+            "https://github.com/myopenpal-ai/openpal/releases/download/v9.9.8/OpenPal-portable-macos-arm64.zip"
+        );
+        let checked = validate_manifest(&manifest, false, &macos_targets()).unwrap();
+        let assets = parse_release_assets(&json!({
+            "assets": [release_asset("OpenPal-portable-macos-arm64.zip", "v9.9.9")]
+        }))
+        .unwrap();
+        let err = validate_release_assets(&checked, &assets).unwrap_err();
+        assert!(
+            err.to_string().contains("not attached to this release"),
+            "{err}"
+        );
     }
 }

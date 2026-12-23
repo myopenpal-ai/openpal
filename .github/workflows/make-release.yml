@@ -388,11 +388,15 @@ jobs:
 
           After it finishes, check the per-target smoke gate. **Only when the
           run summary says "✓ Smoke passed — promote"** (every bundle verified
-          end to end), promote so the in-app updater picks the release up:
+          end to end), promote through the guarded workflow so the in-app
+          updater picks the release up:
 
           \`\`\`
-          gh release edit $VERSION --draft=false --repo myopenpal-ai/openpal
+          gh workflow run publish-update-feeds.yml -f promote_tag=$VERSION --repo myopenpal-ai/openpal
           \`\`\`
+
+          It validates the Portable manifest and every attached asset before
+          promoting; do not edit the draft's visibility by hand.
 
           A smoke failure deletes the draft automatically — the run summary
           will say "❌ Smoke failed" and no promote instructions are issued.

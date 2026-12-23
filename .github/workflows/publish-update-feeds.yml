@@ -8,14 +8,16 @@
 # docs/SECURITY_POSTURE.md). Both jobs are optional and independent, chosen
 # per run via the dispatch inputs:
 #
-# 1. `promote` (when `promote_tag` is set) — promote one draft stable `v*`
-#    release, the only step that makes /releases/latest/download/latest.json
-#    resolve (drafts and `b*` pre-releases are invisible to /releases/latest),
-#    then verify both configured feeds resolve. Rejects non-`v*` tags and
-#    pre-releases, treats an already-published tag as a no-op, and refuses to
-#    promote a feed whose `platforms` block lacks a usable Full package for
-#    every macOS arch (`bundler feed-check`) — the Portable-only cut that
-#    silently broke Full-SKU updates in issue #176.
+# 1. `promote` (when `promote_tag` is set) — promote one draft stable
+#    `vX.Y.Z` release, the only step that makes
+#    /releases/latest/download/latest.json resolve (drafts and `b*`
+#    pre-releases are invisible to /releases/latest), then verify the
+#    promoted feed and every advertised Portable asset resolve. Rejects
+#    non-stable tags and pre-releases and treats an already-public release as
+#    a successful no-op. A draft is checked against the supported Portable
+#    contract (`bundler feed-check`): valid Portable manifest entries and
+#    asset URLs that match the draft release's attached assets. A missing
+#    `platforms` block is valid; Full SKU is not part of the current contract.
 #
 # 2. `engine` (when `engine_refresh` is enabled) — the engine-feed bootstrap/
 #    refresh that engine-update.yml runs on the schedule: `engine-feed-plan`
@@ -93,89 +95,100 @@ jobs:
           fi
           echo "At least one operation selected."
 
-  # The promote step of docs/RELEASING.md, guarded: only a real v*, non-pre-
-  # release draft is made live, and the run proves both feeds resolve before
-  # it reports success (a dead feed is otherwise invisible — the update gate
-  # fails open).
+  # The promote step of docs/RELEASING.md, guarded: only a stable vX.Y.Z
+  # non-pre-release draft is made live. The draft must satisfy the Portable
+  # contract and every advertised URL must name an asset attached to the
+  # draft, so a broken or incomplete release cannot be promoted. A public
+  # release is a successful no-op, not a stale re-validation.
   promote:
-    name: promote stable release + verify feeds
+    name: promote stable release + verify feed
     needs: validate
     if: inputs.promote_tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Verify the release is a promote-able draft
-        id: draft
+      - name: Verify the release is a promote-able draft or already live
+        id: state
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
           set -euo pipefail
 
-          if [[ "$TAG" != v* ]]; then
-            echo "::error::promote_tag must be a v* stable tag, got \"$TAG\". b* nightlies are pre-releases; /releases/latest never resolves to them, so they cannot become the app feed."
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::promote_tag must be a stable vX.Y.Z tag, got \"$TAG\". b* nightlies and versioned pre-releases cannot become the app feed."
             exit 1
           fi
 
-          if ! gh release view "$TAG" --repo myopenpal-ai/openpal --json isDraft >/dev/null 2>&1; then
+          if ! release_json="$(gh release view "$TAG" --repo myopenpal-ai/openpal --json isDraft,isPrerelease 2>/dev/null)"; then
             echo "::error::release $TAG does not exist (or this token cannot see it) — nothing to promote. Run the Make Release + portable pipeline first."
             exit 1
           fi
 
-          is_draft="$(gh release view "$TAG" --repo myopenpal-ai/openpal --json isDraft -q '.isDraft')"
-          is_prerelease="$(gh release view "$TAG" --repo myopenpal-ai/openpal --json isPrerelease -q '.isPrerelease')"
+          is_draft="$(jq -r '.isDraft' <<<"$release_json")"
+          is_prerelease="$(jq -r '.isPrerelease' <<<"$release_json")"
 
           if [[ "$is_prerelease" == "true" ]]; then
             echo "::error::refusing to promote $TAG: it is a pre-release — /releases/latest never resolves to pre-releases, so promoting it cannot make the app feed live."
             exit 1
           fi
 
-          echo "is_draft=$is_draft" >> "$GITHUB_OUTPUT"
           if [[ "$is_draft" == "false" ]]; then
-            # Idempotent rerun: an already-public stable release is a no-op.
-            echo "$TAG is already published (not a draft)."
+            # Idempotent rerun: do not re-validate a live release against
+            # today's rules or probe a feed that may since have moved on.
+            echo "should_promote=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG is already published — no promotion needed."
           else
-            echo "$TAG is a draft, ready to promote."
+            echo "should_promote=true" >> "$GITHUB_OUTPUT"
+            echo "$TAG is a draft, ready for validation."
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        if: steps.state.outputs.should_promote == 'true'
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+        if: steps.state.outputs.should_promote == 'true'
         with:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.state.outputs.should_promote == 'true'
         with:
           key: publish-update-feeds-promote
 
-      # Refuse to make a feed live that Full-SKU installs cannot use. The
-      # v0.7.0 cut carried Portable packages only, and `/releases/latest`
-      # went live anyway; every Full-SKU check then failed with "check your
-      # internet" (issue #176). This gate runs before `gh release edit
-      # --draft=false`, so a bad draft simply stays a draft.
-      - name: Gate on Full-SKU packages
+      # Gate before `gh release edit --draft=false` so a broken draft stays a
+      # draft. The manifest check proves Portable entries/signatures; the
+      # asset inventory proves every advertised URL is attached to THIS draft
+      # (draft assets cannot be probed over unauthenticated HTTP).
+      - name: Gate on the Portable manifest and attached assets
+        if: steps.state.outputs.should_promote == 'true'
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
           set -euo pipefail
-          feed_dir="$RUNNER_TEMP/app-feed"
-          mkdir -p "$feed_dir"
+          work="$RUNNER_TEMP/app-feed"
+          mkdir -p "$work"
           gh release download "$TAG" --repo myopenpal-ai/openpal \
-            --pattern latest.json --dir "$feed_dir"
+            --pattern latest.json --dir "$work"
+          gh release view "$TAG" --repo myopenpal-ai/openpal \
+            --json assets > "$work/assets.json"
           cargo run -p openpal-bundler -- feed-check \
-            --manifest "$feed_dir/latest.json"
+            --manifest "$work/latest.json" \
+            --tag "$TAG" \
+            --release-assets "$work/assets.json"
 
       - name: Promote the draft
-        if: steps.draft.outputs.is_draft == 'true'
+        if: steps.state.outputs.should_promote == 'true'
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
           set -euo pipefail
           echo "Promoting draft $TAG (gh release edit --draft=false)…"
           gh release edit "$TAG" --draft=false --repo myopenpal-ai/openpal
-          echo "✓ $TAG promoted — /releases/latest now resolves to it."
+          echo "✓ $TAG promoted."
 
-      - name: Verify both update feeds resolve
+      - name: Verify the promoted feed and engine feed
+        if: steps.state.outputs.should_promote == 'true'
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
@@ -190,21 +203,35 @@ jobs:
             fi
           }
           failed=0
-          # The live app feed must still satisfy both SKUs and every advertised
-          # Full asset must resolve now that the release is public.
+          # Check this release's tag-specific feed, not `/releases/latest`: a
+          # newer live release may legitimately be the global latest. The live
+          # feed check probes every advertised Portable asset now that they
+          # are public.
           cargo run -p openpal-bundler -- feed-check \
-            --feed-url "https://github.com/myopenpal-ai/openpal/releases/latest/download/latest.json" || failed=1
+            --feed-url "https://github.com/myopenpal-ai/openpal/releases/download/$TAG/latest.json" || failed=1
           verify "engine feed" "https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json" || failed=1
           exit "$failed"
 
-      - name: Summary
+      - name: Summary (already live)
+        if: steps.state.outputs.should_promote == 'false'
+        env:
+          TAG: ${{ inputs.promote_tag }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ✓ $TAG was already live
+
+          No promotion was needed; draft validation and asset checks were skipped.
+          EOF
+
+      - name: Summary (promoted)
+        if: steps.state.outputs.should_promote == 'true'
         env:
           TAG: ${{ inputs.promote_tag }}
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## ✓ $TAG promoted
 
-          \`$TAG\` is now the live \`/releases/latest\` app feed; both update feeds verified above.
+          \`$TAG\` is public and its Portable manifest and advertised assets were verified above.
 
           To make this cut the website's LTS download too, dispatch **promote-lts**
           with \`tag = $TAG\` (docs/RELEASING.md → LTS download channel). It replaces the
