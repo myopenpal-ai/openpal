@@ -58,7 +58,8 @@ jobs:
   # same key and compiles only on an exact-key miss.
   rust-clippy:
     name: rust-clippy (fmt, clippy)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       # A hosted runner has roughly 14 GB free and this workspace's debug
       # `target/` is about 12 GB after clippy and the test builds (Tauri +
@@ -73,7 +74,9 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # `master` pin + explicit `toolchain`, so neither half floats (issue #130:
       # `39008827` was the generated `stable` branch tip, which dtolnay
@@ -82,13 +85,14 @@ jobs:
       # discards the cache on every Rust release). 1.100.0 is what `stable`
       # resolved to when these entries were written, so this rotates the key
       # once rather than once per release.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-ci-clippy
           # Only `main` writes — see the rust-cache note above `rust-clippy`.
@@ -126,7 +130,8 @@ jobs:
 
   rust-test:
     name: rust-test (${{ matrix.crate }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # One job per crate, all started in parallel. fail-fast off, so a failure
     # in one crate's tests can't cancel the other two crates' results (the
     # same isolation the old three serial steps gave us).
@@ -150,15 +155,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Same `master` pin + explicit `toolchain` as `rust-clippy` above (#130).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-${{ matrix.cache-key }}
           # Only `main` writes — see the rust-cache note above `rust-clippy`.
@@ -207,7 +215,8 @@ jobs:
   # in (`docs/TESTING.md`), matching how fmt and clippy landed.
   contract-smoke:
     name: contract-smoke (/v1 double)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Job-level `permissions` replaces the workflow default wholesale, so
     # `contents: read` is repeated here. `packages: read` is what the private
     # service image needs; a fork PR's token is read-only anyway, which is
@@ -236,14 +245,17 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-ci-contract-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -303,18 +315,21 @@ jobs:
   frontend:
     name: frontend (typecheck, unit, mocked e2e)
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # Job-scoped override: upload-artifact@v4 needs `actions: write` for the
     # failure-only playwright-report upload.
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -346,7 +361,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ms-playwright-chromium-${{ runner.os }}
+          key: ms-playwright-chromium-${{ runner.os }}-${{ hashFiles('ui/package-lock.json') }}
+          restore-keys: |
+            ms-playwright-chromium-${{ runner.os }}-
       - name: Install Playwright's Chromium
         working-directory: ui
         run: npx playwright install --with-deps chromium
@@ -365,14 +382,18 @@ jobs:
   # Every third-party action must be pinned to a full commit SHA — a mutable
   # `@tag` ref means a hijacked upstream repo or a force-moved tag runs
   # arbitrary code in every build (including merge_queue and tag runs where
-  # release secrets are in scope). This always-run gate fails a PR if a
-  # floating ref ever sneaks back in (docs/SECURITY_POSTURE.md).
+  # release secrets are in scope). This always-run gate also enforces the
+  # workflow guardrails (version comments, job timeouts, .nvmrc Node, runner
+  # allowlist) and runs pinned actionlint + zizmor (docs/SECURITY_POSTURE.md).
   action-pins:
     name: action pins (SHA)
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Reject unpinned action refs
         shell: bash
         run: |
@@ -386,3 +407,33 @@ jobs:
             exit 1
           fi
           echo "All action refs are pinned to full commit SHAs."
+      - name: Check workflow guardrails and action version comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-workflows.mjs
+      - name: Install pinned actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          archive="/tmp/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C /tmp actionlint
+          sudo install -m 0755 /tmp/actionlint /usr/local/bin/actionlint
+          actionlint -version
+      - name: Run actionlint
+        run: actionlint
+      - name: Install pinned zizmor
+        env:
+          ZIZMOR_VERSION: 1.16.0
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zizmor-venv"
+          "$RUNNER_TEMP/zizmor-venv/bin/pip" install --disable-pip-version-check --quiet "zizmor==${ZIZMOR_VERSION}"
+          "$RUNNER_TEMP/zizmor-venv/bin/zizmor" --version
+      - name: Run zizmor
+        run: |
+          "$RUNNER_TEMP/zizmor-venv/bin/zizmor" --offline --no-progress .github/workflows

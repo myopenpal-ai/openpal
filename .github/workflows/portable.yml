@@ -16,7 +16,7 @@
 #   `STABLE_TARGETS` repo variable).
 # - Runner reality: every leg is GitHub-hosted. `macos-x64` runs on the hosted
 #   `macos-15-intel` Intel image and `macos-arm64` on the hosted `macos-15`
-#   arm64 image; the other legs use `windows-latest` and Ubuntu's hosted
+#   arm64 image; the other legs use `windows-2025` and Ubuntu's hosted
 #   22.04 / 24.04-arm images. `macos-14` was retired on 2026-11-02 — the live
 #   hosted arm64 labels are `macos-15` and `macos-26` (docs/SECURITY_POSTURE.md
 #   has the label inventory and the self-hosted runner rule). A leg whose
@@ -152,13 +152,16 @@ jobs:
   # its own tag, so its engine cache and build always agree.
   prepare:
     name: prepare matrix + engine tags
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       kind: ${{ steps.matrix.outputs.kind }}
       warm: ${{ steps.matrix.outputs.warm }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # A dispatch on a tag exists to rebuild that tag's release. The optional
       # model input is for branch dispatches that build a one-off bundle; a
@@ -171,11 +174,11 @@ jobs:
           exit 1
 
       # `master` pin + explicit toolchain, so neither half floats (header note).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: portable-prepare
           # A `b*` nightly tag's entry can never be read back (header note).
@@ -207,7 +210,7 @@ jobs:
             case "$1" in
               macos-arm64) echo "macos-15" ;;
               macos-x64) echo "macos-15-intel" ;;
-              win-vulkan-x64) echo "windows-latest" ;;
+              win-vulkan-x64) echo "windows-2025" ;;
               ubuntu-vulkan-x64) echo "ubuntu-22.04" ;;
               ubuntu-vulkan-arm64) echo "ubuntu-24.04-arm" ;;
               *) return 1 ;;
@@ -315,13 +318,16 @@ jobs:
   # hand `ui/dist` to every matrix job instead of compiling it per target.
   ui:
     name: build shared UI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -342,6 +348,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: [prepare, ui]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     # rust-cache exports `CARGO_INCREMENTAL=0` *after* it hashes the
     # environment into its key, so the warm-run probe (which runs first) and
     # the real restore that follows it would hash two different environments —
@@ -357,15 +364,17 @@ jobs:
         include: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       # `master` pin + explicit toolchain, so neither half floats (header note).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
@@ -385,13 +394,13 @@ jobs:
       - name: Probe the warm cache (main runs)
         id: warm
         if: needs.prepare.outputs.warm == 'true' && github.event_name != 'schedule'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: portable-${{ matrix.target }}
           lookup-only: true
           save-if: false
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.warm.outputs.cache-hit != 'true'
         with:
           key: portable-${{ matrix.target }}
@@ -424,7 +433,7 @@ jobs:
 
       # The Windows build vendors OpenSSL from source (rusqlite →
       # bundled-sqlcipher-vendored-openssl on non-Apple targets), which needs a
-      # full perl + nasm; the windows-latest Git-Bash perl lacks the required
+      # full perl + nasm; the windows-2025 Git-Bash perl lacks the required
       # modules (IPC::Cmd / Params::Check) and OpenSSL's Configure dies.
       # Strawberry Perl provides a complete toolchain for openssl-src.
       - name: Install OpenSSL build dependencies (Windows)
@@ -453,9 +462,11 @@ jobs:
       - name: Stage fixed WebView2 runtime (Windows)
         if: runner.os == 'Windows' && vars.WEBVIEW2_FIXED_URL != '' && steps.warm.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          WEBVIEW2_URL: ${{ vars.WEBVIEW2_FIXED_URL }}
         run: |
           set -euo pipefail
-          curl -fL "${{ vars.WEBVIEW2_FIXED_URL }}" -o webview2.cab
+          curl -fL "$WEBVIEW2_URL" -o webview2.cab
           mkdir -p webview2-fixed
           expand webview2.cab -F:* webview2-fixed >/dev/null
           exe=$(find webview2-fixed -iname msedgewebview2.exe | head -1)
@@ -572,7 +583,8 @@ jobs:
     name: publish
     needs: build
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/b')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Release-signing runs target a protected environment so the signing
     # secrets are scoped to it (docs/SECURITY_POSTURE.md), and they refuse to
     # sign a tag that doesn't point into main.
@@ -581,8 +593,9 @@ jobs:
       contents: write
       deployments: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # Full history so the "tag is on main" check below can run.
           fetch-depth: 0
 
@@ -601,11 +614,11 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       # `master` pin + explicit toolchain, so neither half floats (header note).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
@@ -647,19 +660,19 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if [[ "$TAG" == b* ]]; then
-            cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Nightly pre-release ${{ github.ref_name }} published
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Nightly pre-release ${TAG} published
 
           Canary bundles signed and uploaded as a **pre-release** whose
-          manifest version is `X.Y.Z+b{N}`. `/releases/latest` never resolves
+          manifest version is \`X.Y.Z+b{N}\`. \`/releases/latest\` never resolves
           to a pre-release, so no installed app auto-updates to it — nightlies
           are canary targets only, not updater feeds.
           EOF
           else
-            cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## Draft release ${{ github.ref_name }} assembled
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Draft release ${TAG} assembled
 
-          Artifacts signed with the updater key and uploaded; `latest.json`
+          Artifacts signed with the updater key and uploaded; \`latest.json\`
           merged. Inert until a human promotes — the per-target smoke gate
           runs next and decides whether this draft survives.
           EOF
@@ -675,6 +688,7 @@ jobs:
     needs: [prepare, publish]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     # Draft releases are invisible to read-only tokens (the API 404s), and
     # smoke must download the *draft* it is verifying — so write is required
     # here even though the job only reads. Without it every smoke leg fails
@@ -686,10 +700,12 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # `master` pin + explicit toolchain, so neither half floats (header note).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-12-10
         with:
           toolchain: 1.100.0
 
@@ -704,11 +720,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           mkdir -p target/smoke
-          gh release download "${{ github.ref_name }}" --repo myopenpal-ai/openpal \
-            -p "OpenPal-portable-${{ matrix.target }}.*" \
+          gh release download "$TAG" --repo myopenpal-ai/openpal \
+            -p "OpenPal-portable-${TARGET}.*" \
             -p latest.json \
             -D target/smoke
 
@@ -716,6 +734,7 @@ jobs:
         shell: bash
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TAG: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
           ENGINE_TAG: ${{ matrix.engine_tag }}
         run: |
@@ -728,7 +747,7 @@ jobs:
             --target "$TARGET" \
             --artifact "$artifact" \
             --manifest target/smoke/latest.json \
-            --tag "${{ github.ref_name }}" \
+            --tag "$TAG" \
             --engine-tag "$ENGINE_TAG"
 
   # Only when every smoke leg passed: tell the human to promote. This is the
@@ -738,22 +757,25 @@ jobs:
     name: promote (summary)
     needs: [publish, smoke]
     if: startsWith(github.ref, 'refs/tags/v') && needs.smoke.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Promote instructions
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## ✓ Smoke passed — promote ${{ github.ref_name }}
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ✓ Smoke passed — promote ${TAG}
 
           Every target in the stable matrix passed the per-target smoke gate:
-          each bundle reports **${{ github.ref_name }}** (semver core), the
+          each bundle reports **${TAG}** (semver core), the
           packaged engine executes, and each artifact's updater signature
           verified against the configured public key.
 
-          To promote (make it visible to `/releases/latest`, and therefore to
+          To promote (make it visible to \`/releases/latest\`, and therefore to
           users' in-app updater), dispatch the guarded workflow:
 
-          `gh workflow run publish-update-feeds.yml -f promote_tag=${{ github.ref_name }} --repo myopenpal-ai/openpal`
+          \`gh workflow run publish-update-feeds.yml -f promote_tag=${TAG} --repo myopenpal-ai/openpal\`
 
           It validates the Portable manifest and every attached asset before
           promoting; do not edit the draft's visibility by hand.
@@ -766,27 +788,31 @@ jobs:
     name: discard draft (smoke failed)
     needs: [publish, smoke]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && (needs.smoke.result == 'failure' || needs.smoke.result == 'cancelled') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - name: Delete the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "${{ github.ref_name }}" --repo myopenpal-ai/openpal >/dev/null 2>&1; then
-            gh release delete "${{ github.ref_name }}" --repo myopenpal-ai/openpal --yes
+          if gh release view "$TAG" --repo myopenpal-ai/openpal >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo myopenpal-ai/openpal --yes
           else
-            echo "No release exists for ${{ github.ref_name }} — nothing to delete."
+            echo "No release exists for $TAG — nothing to delete."
           fi
 
       - name: Note the failure
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## ❌ Smoke failed — draft ${{ github.ref_name }} discarded
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ❌ Smoke failed — draft ${TAG} discarded
 
-          One or more per-target smoke legs failed (see the `smoke` matrix job
+          One or more per-target smoke legs failed (see the \`smoke\` matrix job
           above), so the draft release was deleted and **no promote
           instructions were issued**. Fix the build and cut the next version —
           the failed tag is permanent (release tag ruleset), so it is retired

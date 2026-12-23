@@ -80,15 +80,20 @@ jobs:
   check:
     name: version-bump (release gate)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # persist-credentials: false — this gate only reads. The repository is
       # public, so the fetches below need no credential at all, and keeping
       # GITHUB_TOKEN out of the git config means nothing here can write by
       # accident.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
 
       # On pull_request the PR's title/labels/base come straight from the
       # event. On merge_group they are not in the payload: the queue runs on a

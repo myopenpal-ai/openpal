@@ -1,0 +1,19 @@
+# Accepted zizmor findings for this repo (issue #227). Keep suppressions
+# narrow and justified; prefer fixing a finding over listing a file here.
+rules:
+  # These workflows deliberately run on `workflow_run` after the unprivileged
+  # `pr-automation-trigger` signal instead of `pull_request_target` (blocked on
+  # public repos — issue #223). They resolve PRs through the API and check out
+  # only main/default-branch code; see docs/SECURITY_POSTURE.md.
+  dangerous-triggers:
+    ignore:
+      - dependabot-automerge.yml
+      - labeler.yml
+      - version-bump-autofix.yml
+  # Portable's Rust/npm/browser/engine caches are written only from main (or
+  # tag-scoped release keys that PRs cannot seed); see the cache notes in
+  # portable.yml and docs/SECURITY_POSTURE.md. Zizmor flags the workflow
+  # because it also runs on workflow_dispatch and tag pushes.
+  cache-poisoning:
+    ignore:
+      - portable.yml

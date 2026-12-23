@@ -102,7 +102,8 @@ env:
 jobs:
   make-release:
     name: Make Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: release-push
     steps:
       # persist-credentials: false — the release PAT is the only credential
@@ -114,10 +115,10 @@ jobs:
       # and every cut silently built nothing. The repository is public, so the
       # read-only fetches below need no credential at all.
       - name: Checkout chosen commit with full history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ inputs.commit != '' && inputs.commit || github.ref_name }}
 
       # A specific commit SHA ref may not have brought `origin/main` or the
@@ -297,7 +298,7 @@ jobs:
           # PAT. The token lives in the runner's .git/config for this job only
           # and is masked in logs by GitHub Actions.
           git remote add token-origin "https://x-access-token:${RELEASE_PUSH_TOKEN}@github.com/myopenpal-ai/openpal.git"
-          if git ls-remote --tags token-origin "refs/tags/${VERSION}" | grep -q "refs/tags/${VERSION}"; then
+          if grep -q "refs/tags/${VERSION}" <<<"$(git ls-remote --tags token-origin "refs/tags/${VERSION}")"; then
             echo "::error::tag ${VERSION} already exists on origin — refusing to re-cut. Release tags are immovable: bump for the next release and cut that, or ship this tag (docs/RELEASING.md)."
             exit 1
           fi
@@ -347,6 +348,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           SKIP: ${{ inputs.skip_checks }}
           ALREADY_CUT: ${{ steps.checks.outputs.already_cut }}
+          PORTABLE_URL: ${{ steps.cascade.outputs.portable_url }}
         run: |
           if [[ "$ALREADY_CUT" == "true" ]]; then
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
@@ -381,7 +383,7 @@ jobs:
           release push token, and the cascade was verified: the \`portable\` run
           for this tag has started.
 
-          ${{ steps.cascade.outputs.portable_url }}
+          $PORTABLE_URL
 
           That run is building the full five-target matrix and assembling a
           signed **draft** release.
