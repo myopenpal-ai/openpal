@@ -20,9 +20,10 @@
 #    `platforms` block is valid; Full SKU is not part of the current contract.
 #
 # 2. `engine` (when `engine_refresh` is enabled) — the engine-feed bootstrap/
-#    refresh that engine-update.yml runs on the schedule: `engine-feed-plan`
-#    then `fetch-engine` + `engine-manifest` per target on one ubuntu-latest
-#    job. The loop is sequential because engine-manifest fetch-and-merges the
+#    refresh that engine-update.yml runs on the schedule. Both entry points
+#    call scripts/refresh-engine-feed.sh: `engine-feed-plan` then
+#    `fetch-engine` + `engine-manifest` per target on one ubuntu-latest job.
+#    The loop is sequential because engine-manifest fetch-and-merges the
 #    whole manifest file, so concurrent legs would race and drop each other's
 #    entries. A pinned entry already current with its archive is skipped
 #    without re-signing; blank `engine_tag` resolves latest, while an explicit
@@ -232,20 +233,22 @@ jobs:
           ## ✓ $TAG promoted
 
           \`$TAG\` is public and its Portable manifest and advertised assets were verified above.
-
-          To make this cut the website's LTS download too, dispatch **promote-lts**
-          with \`tag = $TAG\` (docs/RELEASING.md → LTS download channel). It replaces the
-          \`lts\` channel's assets without rebuilding anything and never moves the tag.
           EOF
 
   # The engine-feed bootstrap/refresh from docs/RELEASING.md, on demand.
-  # Mirrors engine-update.yml's publish job (same signing env + runner-
-  # availability target default), but runs only when manually selected.
+  # Shares scripts/refresh-engine-feed.sh with engine-update.yml; this job
+  # only supplies the manual inputs. Runs only when manually selected.
   engine:
     name: refresh engine feed
     needs: validate
     if: inputs.engine_refresh == true
     runs-on: ubuntu-latest
+    # Shared with engine-update.yml's publish job: both write the same rolling
+    # release, so they must never interleave. Queue rather than cancel a run
+    # that may be mid-upload.
+    concurrency:
+      group: engine-latest-publish
+      cancel-in-progress: false
     # Release-signing runs target a protected environment so the signing
     # secrets are scoped to it (docs/SECURITY_POSTURE.md).
     environment: production-release
@@ -280,107 +283,12 @@ jobs:
           echo "::error::engine refresh publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${{ github.ref }}. Dispatch on main."
           exit 1
 
-      - name: Compute target list
-        id: targets
+      - name: Refresh engine feed
         env:
-          TARGETS_INPUT: ${{ inputs.engine_targets }}
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_TARGETS_INPUT: ${{ inputs.engine_targets }}
           ENGINE_TARGETS: ${{ vars.ENGINE_TARGETS }}
-        run: |
-          set -euo pipefail
-
-          known="macos-arm64 macos-x64 win-vulkan-x64 ubuntu-vulkan-x64 ubuntu-vulkan-arm64"
-
-          if [[ -n "$TARGETS_INPUT" ]]; then
-            raw="$TARGETS_INPUT"
-            explicit=1
-          else
-            # Same default as engine-update.yml: the full five-target
-            # inventory, macos-arm64 included. This loop runs on
-            # ubuntu-latest, so no macOS runner is involved.
-            raw="${ENGINE_TARGETS:-macos-arm64,macos-x64,win-vulkan-x64,ubuntu-vulkan-x64,ubuntu-vulkan-arm64}"
-            explicit=0
-          fi
-
-          list=""
-          IFS=,
-          for t in $raw; do
-            # Tolerate spaces/hanging commas in the input.
-            t="${t//[[:space:]]/}"
-            [ -n "$t" ] || continue
-            case " $known " in
-              *" $t "*) ;;
-              *) echo "::error::unknown target \"$t\" — known targets: $known"; exit 1 ;;
-            esac
-            list="$list $t"
-          done
-          unset IFS
-          list="${list# }"
-          echo "targets=$list" >> "$GITHUB_OUTPUT"
-          echo "Engine targets: $list"
-
-          # Fail safe, not fail silent — but only for the implicit default;
-          # an explicit engine_targets selection (e.g. a one-off macos-arm64
-          # bootstrap) is the operator's call, not an omission.
-          if [[ "$explicit" == "0" && "$list" != *macos-arm64* ]]; then
-            echo "::warning::engine feed has no macos-arm64 — Apple Silicon installs keep their last published engine (ENGINE_TARGETS is overridden; set engine_targets to include it explicitly)"
-          fi
-
-      - name: Plan engine refresh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGETS: ${{ steps.targets.outputs.targets }}
           ENGINE_TAG_INPUT: ${{ inputs.engine_tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p target
-          targets_csv="${TARGETS// /,}"
-          reference="${ENGINE_TAG_INPUT:-latest}"
-          cargo run -p openpal-bundler -- engine-feed-plan --tag "$reference" --targets "$targets_csv" \
-            > target/engine-feed-plan.json
-          cat target/engine-feed-plan.json
-          bash scripts/report-engine-fallbacks.sh < target/engine-feed-plan.json
-
-      - name: Fetch and publish planned targets
-        env:
-          GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          while IFS=$'\t' read -r t tag action; do
-            echo "::group::engine $t"
-            if [ "$action" = "skip" ]; then
-              echo "Keeping pinned engine ${tag} for ${t}: engine-latest already has this tag and archive."
-              echo "::endgroup::"
-              continue
-            fi
-            echo "Fetching llama.cpp ${tag} for ${t}…"
-            cargo run -p openpal-bundler -- fetch-engine --tag "$tag" --target "$t"
-            echo "Packaging, signing and merging ${t} into engine-latest…"
-            cargo run -p openpal-bundler -- engine-manifest --target "$t"
-            echo "::endgroup::"
-          done < <(jq -r '.targets[] | [.target, .tag, .action] | @tsv' target/engine-feed-plan.json)
-
-      - name: Verify the engine feed resolves
-        run: |
-          set -euo pipefail
-          url="https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json"
-          if curl -fsSL --max-time 30 -A "openpal-feed-health" "$url" -o /dev/null; then
-            echo "✓ engine feed resolves: $url"
-          else
-            echo "::error::engine feed does NOT resolve after refresh: $url"
-            exit 1
-          fi
-
-      - name: Summary
-        run: |
-          set -euo pipefail
-          {
-            echo "## Engine feed refresh plan"
-            echo
-            echo "Reference: \`$(jq -r '.reference' target/engine-feed-plan.json)\` — resolved base \`$(jq -r '.resolved_tag' target/engine-feed-plan.json)\`"
-            echo
-            echo "| Target | Action | Engine tag |"
-            echo "| --- | --- | --- |"
-            jq -r '.targets[] | "| `\(.target)` | \(.action) | `\(.tag)` |"' target/engine-feed-plan.json
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/refresh-engine-feed.sh

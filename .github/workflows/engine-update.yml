@@ -43,7 +43,11 @@
 #
 # Triggers: nightly schedule (llama.cpp itself ships nightlies), or manual
 # via `workflow_dispatch` (a missed batch, or a force-refresh after
-# registering a new runner / changing ENGINE_TARGETS).
+# registering a new runner / changing ENGINE_TARGETS). `publish-update-feeds`
+# is the other entry point into the same refresh implementation; both jobs
+# share the `engine-latest-publish` concurrency group so they cannot merge the
+# feed concurrently. A newer run queues behind the active one rather than
+# cancelling an upload midway.
 name: engine-update
 
 on:
@@ -53,12 +57,6 @@ on:
     # 03:23 check, which alarms if this feed ever vanishes.
     - cron: "17 3 * * *"
   workflow_dispatch:
-
-# A fresh manual run supersedes a stale scheduled one. An interrupted run
-# leaves a valid (partially refreshed) manifest; the next run repairs it.
-concurrency:
-  group: engine-update
-  cancel-in-progress: true
 
 # Least privilege: read-only by default; the publish job re-opens
 # `contents: write` (+ `deployments: write` under the release environment)
@@ -73,62 +71,17 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # Validate which targets this run may refresh. Resolution happens in the
-  # publishing job immediately before the loop, alongside the current-manifest
-  # check, so the plan cannot go stale between jobs.
-  prepare:
-    name: prepare targets
-    runs-on: ubuntu-latest
-    outputs:
-      targets: ${{ steps.targets.outputs.targets }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-
-      - name: Compute target list
-        id: targets
-        env:
-          ENGINE_TARGETS: ${{ vars.ENGINE_TARGETS }}
-        run: |
-          set -euo pipefail
-
-          # Default: the full five-target inventory (the set portable.yml's
-          # stable matrix builds). No macOS runner is involved — the loop runs
-          # on ubuntu-latest — so nothing is left out here.
-          targets="${ENGINE_TARGETS:-macos-arm64,macos-x64,win-vulkan-x64,ubuntu-vulkan-x64,ubuntu-vulkan-arm64}"
-
-          known="macos-arm64 macos-x64 win-vulkan-x64 ubuntu-vulkan-x64 ubuntu-vulkan-arm64"
-          list=""
-          IFS=,
-          for t in $targets; do
-            # Tolerate spaces/hanging commas in ENGINE_TARGETS
-            # (e.g. "ubuntu-vulkan-x64, win-vulkan-x64").
-            t="${t//[[:space:]]/}"
-            [ -n "$t" ] || continue
-            case " $known " in
-              *" $t "*) ;;
-              *) echo "::error::unknown target \"$t\" (from ENGINE_TARGETS) — known targets: $known"; exit 1 ;;
-            esac
-            list="$list $t"
-          done
-          unset IFS
-          list="${list# }"
-          echo "targets=$list" >> "$GITHUB_OUTPUT"
-          echo "Engine targets: $list"
-
-          # Fail safe, not fail silent: an engine feed without the Apple
-          # Silicon entry is a deliberate maintenance decision (an
-          # ENGINE_TARGETS override) — name it in the run rather than letting
-          # the omission pass without a trace.
-          if [[ "$list" != *macos-arm64* ]]; then
-            echo "::warning::engine feed has no macos-arm64 — Apple Silicon installs keep their last published engine (ENGINE_TARGETS is overridden; unset it to include the target)"
-          fi
-
   # The signing half, on the protected environment. One sequential loop, one
   # merged manifest (see the header comment for why a matrix would race).
   publish:
     name: publish engine feed
-    needs: prepare
     runs-on: ubuntu-latest
+    # Shared with publish-update-feeds.yml's engine job: both write the same
+    # rolling release, so they must never interleave. Queue rather than cancel
+    # a run that may be mid-upload.
+    concurrency:
+      group: engine-latest-publish
+      cancel-in-progress: false
     # Release-signing runs target a protected environment so the signing
     # secrets are scoped to it (docs/SECURITY_POSTURE.md).
     environment: production-release
@@ -144,7 +97,7 @@ jobs:
           node-version: 20
           cache: npm
 
-      # Same `master` pin + explicit `toolchain` as `prepare` above (#130).
+      # Same `master` pin + explicit `toolchain` as the other build jobs (#130).
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-11-14
         with:
           toolchain: 1.100.0
@@ -162,54 +115,10 @@ jobs:
           echo "::error::engine-update publishes the signed engine feed to the rolling engine-latest release — refusing to run from ${{ github.ref }}. schedule always runs main; dispatch workflow_dispatch on main."
           exit 1
 
-      # Resolve one tag per target and inspect the current feed before any
-      # download or signing. Available targets use latest; a fallback target
-      # is skipped only when its pinned entry and archive are already current.
-      - name: Plan engine refresh
+      - name: Refresh engine feed
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGETS: ${{ needs.prepare.outputs.targets }}
-        run: |
-          set -euo pipefail
-          mkdir -p target
-          targets_csv="${TARGETS// /,}"
-          cargo run -p openpal-bundler -- engine-feed-plan --targets "$targets_csv" \
-            > target/engine-feed-plan.json
-          cat target/engine-feed-plan.json
-          bash scripts/report-engine-fallbacks.sh < target/engine-feed-plan.json
-
-      - name: Fetch and publish planned targets
-        env:
-          GH_TOKEN: ${{ github.token }}
+          ENGINE_TARGETS: ${{ vars.ENGINE_TARGETS }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          while IFS=$'\t' read -r t tag action; do
-            echo "::group::engine $t"
-            if [ "$action" = "skip" ]; then
-              echo "Keeping pinned engine ${tag} for ${t}: engine-latest already has this tag and archive."
-              echo "::endgroup::"
-              continue
-            fi
-            echo "Fetching llama.cpp ${tag} for ${t}…"
-            cargo run -p openpal-bundler -- fetch-engine --tag "$tag" --target "$t"
-            echo "Packaging, signing and merging ${t} into engine-latest…"
-            cargo run -p openpal-bundler -- engine-manifest --target "$t"
-            echo "::endgroup::"
-          done < <(jq -r '.targets[] | [.target, .tag, .action] | @tsv' target/engine-feed-plan.json)
-
-      - name: Summary
-        run: |
-          set -euo pipefail
-          {
-            echo "## Engine feed refresh plan"
-            echo
-            echo "Upstream latest: \`$(jq -r '.resolved_tag' target/engine-feed-plan.json)\`"
-            echo
-            echo "| Target | Action | Engine tag |"
-            echo "| --- | --- | --- |"
-            jq -r '.targets[] | "| `\(.target)` | \(.action) | `\(.tag)` |"' target/engine-feed-plan.json
-            echo
-            echo "Feed URL: https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/refresh-engine-feed.sh

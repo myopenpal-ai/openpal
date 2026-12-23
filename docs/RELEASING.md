@@ -18,9 +18,9 @@ The version rule and PR-driven bumping are unchanged (below); what changed is
 who creates the tags: `b*` tags are pushed by CI automatically, `v*` tags are
 pushed by the Make Release workflow instead of by hand from a laptop.
 
-Two fixed channels ride beside those tracks: the signed engine feed
-(`engine-latest`) and the website's LTS download tag (`lts`). Neither is a
-build track, and neither is the app's updater feed.
+One fixed channel rides beside those tracks: the signed engine feed
+(`engine-latest`). It is not a build track, and it is not the app's updater
+feed.
 
 ## The two tracks in one picture
 
@@ -506,16 +506,16 @@ target missing from that release uses a deliberate pin in
 [`bundler/engine-fallbacks.json`](../bundler/engine-fallbacks.json). The file
 currently pins `macos-x64` to `b13171`, the last llama.cpp release carrying
 `llama-b13171-bin-macos-x64.tar.gz`. The fallback is not auto-discovered and
-does not change the five-target manifest, LTS prerequisites, or feed-health
-checks.
+does not change the five-target manifest or the Portable release contract.
 
 - **Release builds:** `portable.yml` puts the chosen tag in each matrix entry;
   the cache key, `portable --engine-tag`, and `smoke --engine-tag` all use that
   entry. Every fallback is logged as an Actions warning and in the step summary
   with the target, the latest tag lacking its asset, and the pin used.
-- **Engine feed:** `engine-update.yml` and `publish-update-feeds` use
-  `engine-feed-plan`, which inspects the current `engine-latest` manifest
-  before the sequential loop. Available targets refresh to latest; a fallback
+- **Engine feed:** `engine-update.yml` and `publish-update-feeds` both call
+  `scripts/refresh-engine-feed.sh`, which runs `engine-feed-plan` and inspects
+  the current `engine-latest` manifest before the sequential loop. Available
+  targets refresh to latest; a fallback
   target is skipped only when its manifest entry already names the pin **and**
   the matching archive is still attached. Missing, older, or archive-less
   entries publish again. This keeps the fallback entry present without nightly
@@ -742,29 +742,34 @@ same vocabulary as `fetch-engine`).
 the target set (one sequential job, because `engine-manifest` fetch-and-
 merges the whole manifest file: concurrent legs would race and drop each
 other's entries), running `fetch-engine` + `engine-manifest` per target from
-a single ubuntu-latest runner. It first runs `engine-feed-plan`: each target
-gets the same per-target latest/fallback tag as a Portable build, and a pin
-already present with its archive in `engine-latest` is left untouched rather
-than re-signed and uploaded. The first successful run also creates the
-`engine-latest` release itself (`engine-manifest` publishes **non-draft**,
-unlike a `v*` cut's draft/promote gate), so **no manual bootstrap is
-needed** once the signing secrets live on the `production-release`
-environment (docs/SECURITY_POSTURE.md). The default target set is the full
-five-target inventory, the same set `portable.yml`'s stable matrix builds —
-`macos-arm64` included, because the loop stages and packages engine archives
-on `ubuntu-latest` and `fetch-engine` only smoke-tests a binary the host can
-execute. The set is overridable with the `ENGINE_TARGETS` repo variable, and
-`prepare` warns if that override drops `macos-arm64`. The `feed-health.yml`
-workflow checks both configured feeds return 200 nightly: the only alarm a
-vanished feed has, because the update gate fails open.
+a single ubuntu-latest runner. `scripts/refresh-engine-feed.sh` is the one
+implementation used by both `engine-update` and `publish-update-feeds`; it
+runs `engine-feed-plan`, validates the target list, publishes the planned
+targets, verifies the feed, and writes the run summary. A pin already present
+with its archive in `engine-latest` is left untouched rather than re-signed
+and uploaded. The first successful run also creates the `engine-latest`
+release itself (`engine-manifest` publishes **non-draft**, unlike a `v*`
+cut's draft/promote gate), so **no manual bootstrap is needed** once the
+signing secrets live on the `production-release` environment
+(docs/SECURITY_POSTURE.md). The default target set is the full five-target
+inventory, the same set `portable.yml`'s stable matrix builds — `macos-arm64`
+included, because the loop stages and packages engine archives on
+`ubuntu-latest` and `fetch-engine` only smoke-tests a binary the host can
+execute. The set is overridable with the `ENGINE_TARGETS` repo variable; the
+shared script warns if the implicit default drops `macos-arm64`, while an
+explicit `engine_targets` selection is the operator's call. The two entry
+points share an `engine-latest-publish` concurrency group, so scheduled and
+manual refreshes queue rather than interleave writes. The `feed-health.yml`
+workflow checks the app manifest/assets and the engine feed nightly: the only
+alarm a vanished feed has, because the update gate fails open.
 
 The bundler commands remain the manual path (e.g. publishing a target
 outside the scheduled set) — or run the **`publish-update-feeds`** workflow
 (dispatch-only) with `engine_refresh` and optional `engine_targets` /
-`engine_tag` inputs for the guided version, which verifies the feed
-afterward. Each run re-stages the engine dir for that target, then packages,
-signs, and merges its manifest entry while leaving the other targets'
-entries untouched:
+`engine_tag` inputs for the guided version, which uses the shared script and
+verifies the feed afterward. Each run re-stages the engine dir for that target,
+then packages, signs, and merges its manifest entry while leaving the other
+targets' entries untouched:
 
 ```bash
 cargo run -p openpal-bundler -- fetch-engine --target <target>
@@ -786,87 +791,27 @@ relying on in-app engine updates:
 curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/engine-latest/engine-manifest.json
 ```
 
-### LTS download channel (`lts`)
+### Retired LTS download channel (one-time cleanup)
 
-myopenpal.ai's download buttons point at a **fixed** release tag instead of a
-per-version URL, so the site never has to be redeployed when a release ships:
+The website now links to `/releases/latest` and
+`/releases/latest/download`, so the fixed `lts` release and the `promote-lts`
+workflow have been retired. The app and engine updater feeds never read it,
+and nothing in `.github/workflows/` references the old channel. Legacy
+`/releases/download/lts/...` URLs may return 404; that is expected.
 
-```
-https://github.com/myopenpal-ai/openpal/releases/download/lts/<asset>
-```
+This is a one-time operator cleanup, not a release step. Leave the existing
+`lts` release and `lts-release` environment untouched for one release cycle,
+then remove them manually:
 
-The `lts` release is one non-draft GitHub Release holding byte-for-byte copies
-of a promoted stable cut's five `OpenPal-portable-*` assets plus `lts.json` —
-an index with the promoted `version`, the `source` tag, `promotedAt`, and each
-asset's URL and SHA-256. It is **not the app's updater feed**: the app still
-checks `/releases/latest/download/latest.json`, the `lts` release is created
-and kept with `--latest=false`, and nothing in the running app reads
-`lts.json`. It parallels the engine feed's `engine-latest` release.
+1. Confirm no open work, docs, or monitoring still expects the old channel.
+2. Delete the `lts` release and its tag from the repository's Releases page,
+   or with `gh release delete lts --cleanup-tag --yes`.
+3. Delete the `lts-release` environment in **Settings → Environments** after
+   confirming it has no remaining secrets or protection rules that another
+   workflow relies on.
 
-**When to promote.** Once a stable `vX.Y.Z` is published (the draft is
-promoted and the per-target smoke gate passed) and has had a stabilization
-window — a follow-up patch landing cleanly is the cheapest evidence.
-Promoting an **older** stable is allowed and expected: an LTS line may
-deliberately trail `/releases/latest`.
-
-**How.** Actions → **promote-lts** → Run workflow with `tag = vX.Y.Z`
-(dispatch-only; there is no schedule). It refuses anything but a plain
-published `vX.Y.Z` carrying all five Portable assets (completed, non-empty)
-plus `latest.json`, then:
-
-1. checks **provenance**, not just copy fidelity: each downloaded bundle is
-   re-hashed against the source release's signed `latest.json` — the record
-   the per-target smoke gate validated — so a truncated download or an asset
-   swapped after signing is refused before `lts` is touched;
-2. copies the five already-built, signed assets to `lts` with `--clobber`
-   (nothing is rebuilt or re-signed);
-3. generates `lts.json` from the copied bytes and uploads it **last**, so the
-   index only ever describes assets that are already in place;
-4. deletes any asset outside the expected six, then publishes/refreshes the
-   release with `--draft=false --prerelease=false --latest=false`; a channel
-   that has to be created is made as a **draft** first, so it only becomes
-   public once complete;
-5. verifies every public URL, compares GitHub's stored SHA-256 digest for each
-   asset with the source bytes, and fails if `/releases/latest` resolves to
-   `lts`.
-
-It is idempotent: re-running repairs a promotion that died midway, and
-dispatching the previous `v*` tag rolls the channel back. Runs are serialized
-by a concurrency group, so two promotions can never interleave. The job targets
-the **`lts-release` environment**, whose *deployment branches and tags* policy
-is `main` only — a server-side gate that a modified copy of the workflow
-dispatched from a branch cannot bypass, unlike the workflow's own `github.ref`
-check. Provision it once (idempotent, admin token):
-
-```bash
-gh api -X PUT repos/myopenpal-ai/openpal/environments/lts-release --input - <<'JSON'
-{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
-JSON
-gh api -X POST repos/myopenpal-ai/openpal/environments/lts-release/deployment-branch-policies \
-  -f name=main -f type=branch
-```
-
-**Preconditions.** The promoted cut must be the **Lite** build: a
-model-bundled stable ships Linux `OpenPal-portable-*.tar.gz` instead of a bare
-`.AppImage` (`bundler/src/portable.rs`), so the five-asset check fails — by
-design, since the site's URLs name the Lite artifacts. GitHub **release
-immutability must stay disabled** for this repo: `--clobber` replaces a
-published release's assets, and immutability would reject every promotion.
-
-**Guardrails.** The `lts` tag is created once (`--target main`) and never
-moved; every promotion replaces assets only. `gh release upload --clobber`
-deletes an asset *before* re-uploading it, so a download attempted during a
-promotion can 404 for a few seconds, and a failed upload leaves that asset
-missing until the run is repeated — re-run the workflow and the channel
-converges; nothing is lost, because the `v*` sources are immovable. Unlike
-`v*`/`b*`, `lts` is not covered by the signed, immovable release-tag ruleset
-(it is a channel pointer, not a version tag), so "create once, never move" is
-enforced by the environment + workflow, not by GitHub. `feed-health.yml` alarms
-nightly if the index **or any of the five bundles** stops resolving:
-
-```bash
-curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.json
-```
+No workflow performs this cleanup, and the retired channel is no longer part
+of `feed-health`.
 
 ## After a release
 
@@ -880,10 +825,6 @@ curl -fsSL https://github.com/myopenpal-ai/openpal/releases/download/lts/lts.jso
   `builtin_plugin_manifests_carry_the_workspace_version` fails CI.
 - **Nightlies** need no after-action: the next user-facing merge tops up the
   `b{N}` sequence by itself.
-- **LTS**: if this cut should replace the website's LTS download, run the
-  **promote-lts** workflow with its tag
-  ([LTS download channel](#lts-download-channel-lts)). The app's updater feed
-  is already live; nothing else changes.
 
 ## Gotchas
 
