@@ -20,6 +20,17 @@ on:
   merge_group:
   push:
     branches: [main]
+    # A main push never re-runs assertions. It only refreshes the default-branch
+    # Rust caches that PRs and queued PRs restore. Workspace version bumps touch
+    # Cargo.lock on nearly every merge, so the jobs probe the exact cache key
+    # before installing dependencies or compiling (see issue #226).
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/ci.yml"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -40,12 +51,11 @@ jobs:
   # compile). `rust-test` keeps fail-fast off so one crate's failure can't
   # hide another's results.
   #
-  # Both jobs *write* their cache from `main` only (`save-if` below). The key
-  # is namespaced on the head branch, so a PR's entry can only ever be restored
-  # by a later push to that same branch — while every write evicts some other
-  # ref's entry from the repo-wide 10 GB pool the release legs depend on (issue
-  # #123). A merge-group run reuses `main`'s key but saves its own copy on the
-  # queue ref. Reading is unaffected: a warm ref still restores what it saved.
+  # Both jobs *write* their cache from `main` only (`save-if` below), because
+  # every write evicts some other ref's entry from the repo-wide 10 GB pool the
+  # release legs depend on (issue #123). A PR uses its head-scoped key; a merge
+  # group reuses `main`'s `base` key; neither saves. A `main` push restores the
+  # same key and compiles only on an exact-key miss.
   rust-clippy:
     name: rust-clippy (fmt, clippy)
     runs-on: ubuntu-latest
@@ -53,10 +63,10 @@ jobs:
       # A hosted runner has roughly 14 GB free and this workspace's debug
       # `target/` is about 12 GB after clippy and the test builds (Tauri +
       # WebKitGTK + the notification stack + the prompt-injection classifier's
-      # tract runtime), so the app crate's test link step
-      # died with `ld terminated with signal 7 [Bus error]` once the disk ran
-      # out. The preinstalled .NET, Haskell, Android and CodeQL toolchains take
-      # several GB and nothing here uses them; the `df` lines show what was gained.
+      # tract runtime), so the app crate's test link step died with
+      # `ld terminated with signal 7 [Bus error]` once the disk ran out. This
+      # must happen before rust-cache extracts its archive, not only before the
+      # build.
       - name: Free disk space
         run: |
           df -h /
@@ -78,6 +88,7 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-ci-clippy
           # Only `main` writes — see the rust-cache note above `rust-clippy`.
@@ -86,6 +97,7 @@ jobs:
       # crates/app links against Tauri/WebKitGTK and cpal (ALSA) even to
       # compile — mirrors portable.yml's Linux dependency list.
       - name: Install Linux build dependencies
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -99,10 +111,18 @@ jobs:
             build-essential
 
       - name: cargo fmt --check
+        if: github.event_name != 'push'
         run: cargo fmt --check
 
       - name: cargo clippy (whole workspace)
+        if: github.event_name != 'push'
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Main warms the same key the assertion job restores; it compiles but
+      # deliberately does not run fmt or clippy as a gate.
+      - name: Warm the clippy cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo check --workspace --all-targets
 
   rust-test:
     name: rust-test (${{ matrix.crate }})
@@ -123,9 +143,7 @@ jobs:
           - crate: openpal-sync-protocol
             cache-key: ci-test-sync-protocol
     steps:
-      # Same disk-pressure context as rust-clippy: each job's debug `target/`
-      # is a multi-GB slice (the test builds), which is what originally forced
-      # the free-disk step.
+      # Must run before rust-cache extracts its multi-GB target archive.
       - name: Free disk space
         run: |
           df -h /
@@ -140,6 +158,7 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-${{ matrix.cache-key }}
           # Only `main` writes — see the rust-cache note above `rust-clippy`.
@@ -148,6 +167,7 @@ jobs:
       # Same system deps as ever — the crates build in one workspace and can
       # pull GUI/audio dependencies transitively even when compiling tests.
       - name: Install Linux build dependencies
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -161,7 +181,14 @@ jobs:
             build-essential
 
       - name: cargo test
+        if: github.event_name != 'push'
         run: cargo test -p ${{ matrix.crate }}
+
+      # Main compiles the tests for its default-branch cache but never runs
+      # them; the pull request and merge queue own the assertions.
+      - name: Warm the test cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo test -p ${{ matrix.crate }} --no-run
 
   # The one run that puts the shipped client on the other side of the real
   # contract double (issue #139): a full `AccountManager::sign_in`, account,
@@ -202,8 +229,7 @@ jobs:
         ports:
           - 8788:8788
     steps:
-      # Same disk-pressure context as the rust-test jobs: this compiles
-      # openpal-core's test binary, including the tract runtime.
+      # Must run before rust-cache extracts its multi-GB target archive.
       - name: Free disk space
         run: |
           df -h /
@@ -217,6 +243,7 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-ci-contract-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -224,6 +251,7 @@ jobs:
       # Mirrors rust-test's dependency list: core still links keyring, SQLCipher
       # and the workspace's native deps even when only its library tests build.
       - name: Install Linux build dependencies
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -240,6 +268,7 @@ jobs:
       # `crates/core/tests/contract/PIN.toml`; recording it here is what makes
       # a red job (or a green one) name the contract it ran.
       - name: Wait for the contract double and record its version
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           for _ in $(seq 1 30); do
@@ -262,12 +291,18 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: cargo test (real client, contract double)
+        if: github.event_name != 'push'
         env:
           OPENPAL_ACCOUNT_API: http://127.0.0.1:8788
         run: cargo test -p openpal-core --lib contract_smoke -- --ignored --nocapture
 
+      - name: Warm the contract-smoke cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo test -p openpal-core --lib --no-run
+
   frontend:
     name: frontend (typecheck, unit, mocked e2e)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     # Job-scoped override: upload-artifact@v4 needs `actions: write` for the
     # failure-only playwright-report upload.
@@ -334,6 +369,7 @@ jobs:
   # floating ref ever sneaks back in (docs/SECURITY_POSTURE.md).
   action-pins:
     name: action pins (SHA)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4

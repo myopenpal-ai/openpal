@@ -24,13 +24,15 @@ on:
   merge_group:
   push:
     branches: [main]
+    # Main only refreshes the Rust cache used by this suite; assertions run on
+    # the pull request and merge queue (issue #226).
     paths:
-      - "crates/core/src/engine/**"
-      - "crates/core/src/download.rs"
-      - "crates/core/src/sse.rs"
-      - "crates/core/src/writing_tools.rs"
-      - "crates/core/src/prompt_enhancer.rs"
-      - "crates/core/tests/**"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/engine-e2e.yml"
 
 concurrency:
   group: engine-e2e-${{ github.ref }}
@@ -42,11 +44,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
+      cache: ${{ steps.filter.outputs.cache }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # Merge-group detection diffs the queue base and head commits.
+          fetch-depth: ${{ github.event_name == 'merge_group' && 0 || 1 }}
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          # On merge_group, compare the queue's base with its head rather than
+          # reading only the event's changed-file payload.
+          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
           filters: |
             engine:
               - "crates/core/src/engine/**"
@@ -56,10 +66,17 @@ jobs:
               - "crates/core/src/prompt_enhancer.rs"
               - "crates/core/tests/**"
               - ".github/workflows/engine-e2e.yml"
+            cache:
+              - "Cargo.lock"
+              - "**/Cargo.toml"
+              - "rust-toolchain"
+              - "rust-toolchain.toml"
+              - ".cargo/config.toml"
+              - ".github/workflows/engine-e2e.yml"
 
   engine-e2e:
     needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    if: needs.changes.outputs.engine == 'true' || (github.event_name == 'push' && needs.changes.outputs.cache == 'true')
     runs-on: ubuntu-latest
     # A cold build cache (every new stable Rust changes the cache key) spends
     # about 12 minutes compiling openpal-core's tests, now that they include
@@ -77,6 +94,7 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           # Scoped so a PR branch can't poison the cache main's builds restore.
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-engine-e2e
@@ -91,6 +109,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install Linux build dependencies
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -106,21 +125,35 @@ jobs:
       # Cache the ~140MB test model by its known sha256 so re-runs (and other
       # PRs hitting this same path filter) don't re-download it from HF.
       - name: Cache the test model
+        if: github.event_name != 'push'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/openpal-test-models
           key: engine-e2e-model-40f7094960b6ede8
 
       - name: Stage the llama.cpp engine (CPU/Vulkan-fallback build)
+        if: github.event_name != 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: cargo run -p openpal-bundler -- fetch-engine --target ubuntu-vulkan-x64
 
       - name: Run the real engine e2e test
+        if: github.event_name != 'push'
         run: cargo test -p openpal-core --test engine_e2e -- --ignored --nocapture
 
       - name: Run the Writing Tools e2e test
+        if: github.event_name != 'push'
         run: cargo test -p openpal-core --test writing_tools_e2e -- --ignored --nocapture
 
       - name: Run the Message improver e2e test
+        if: github.event_name != 'push'
         run: cargo test -p openpal-core --test prompt_enhancer_e2e -- --ignored --nocapture
+
+      - name: Warm the test cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo test -p openpal-core \
+            --test engine_e2e \
+            --test writing_tools_e2e \
+            --test prompt_enhancer_e2e \
+            --no-run

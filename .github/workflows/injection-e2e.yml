@@ -3,38 +3,72 @@
 # downloads the pinned ~300MB classifier from Hugging Face and runs it over the
 # documented benign / injection sample sets in
 # crates/core/tests/fixtures/prompt_injection/, plus one known payload per
-# route into the model. Network-dependent and CPU-heavy, so it's
-# path-filtered to what it exercises: the detector, its fixture, the
-# dependency lockfile (a tract/tokenizers bump can move the scores), and this
-# file.
+# route into the model. Network-dependent and CPU-heavy, so it's path-filtered
+# to what it exercises: the detector, its fixture, the dependency lockfile (a
+# tract/tokenizers bump can move the scores), and this file.
 name: injection-e2e
 
 # Least privilege — read-only (docs/SECURITY_POSTURE.md).
 permissions:
   contents: read
 
+# Like engine-e2e.yml, this workflow always runs on pull requests and the merge
+# queue, then skips the heavy job when its paths did not change. A skipped job
+# reports success, so the suite can be required without blocking unrelated PRs.
+# A push to main only refreshes the Rust cache and never runs the detector.
 on:
   pull_request:
-    paths:
-      - "crates/core/src/injection/**"
-      - "crates/core/tests/prompt_injection_corpus.rs"
-      - "crates/core/tests/fixtures/prompt_injection/**"
-      - "Cargo.lock"
-      - ".github/workflows/injection-e2e.yml"
+  merge_group:
   push:
     branches: [main]
     paths:
-      - "crates/core/src/injection/**"
-      - "crates/core/tests/prompt_injection_corpus.rs"
-      - "crates/core/tests/fixtures/prompt_injection/**"
       - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/injection-e2e.yml"
 
 concurrency:
   group: injection-e2e-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      injection: ${{ steps.filter.outputs.injection }}
+      cache: ${{ steps.filter.outputs.cache }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # Merge-group detection diffs the queue base and head commits.
+          fetch-depth: ${{ github.event_name == 'merge_group' && 0 || 1 }}
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          # On merge_group, compare the queue's base with its head rather than
+          # reading only the event's changed-file payload.
+          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
+          filters: |
+            injection:
+              - "crates/core/src/injection/**"
+              - "crates/core/tests/prompt_injection_corpus.rs"
+              - "crates/core/tests/fixtures/prompt_injection/**"
+              - "Cargo.lock"
+              - ".github/workflows/injection-e2e.yml"
+            cache:
+              - "Cargo.lock"
+              - "**/Cargo.toml"
+              - "rust-toolchain"
+              - "rust-toolchain.toml"
+              - ".cargo/config.toml"
+              - ".github/workflows/injection-e2e.yml"
+
   injection-e2e:
+    needs: changes
+    if: needs.changes.outputs.injection == 'true' || (github.event_name == 'push' && needs.changes.outputs.cache == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -47,6 +81,7 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           # Scoped so a PR branch can't poison the cache main's builds restore.
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-injection-e2e
@@ -54,6 +89,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Linux build dependencies
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -68,12 +104,19 @@ jobs:
 
       # Keyed by the pinned ONNX file's sha256 (crates/core/src/injection/
       # model.rs), so a re-pin downloads the new files instead of reusing
-      # stale ones.
+      # stale ones. Main does not run this download: there is no assertion-free
+      # way to populate it without adding a fetch path to the test.
       - name: Cache the pinned classifier
+        if: github.event_name != 'push'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/openpal-test-models/prompt-guard
           key: injection-e2e-model-61cd0741cdbfcc22
 
       - name: Run the real-model detector tests
+        if: github.event_name != 'push'
         run: cargo test -p openpal-core --test prompt_injection_corpus -- --ignored --nocapture --test-threads 1
+
+      - name: Warm the test cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo test -p openpal-core --test prompt_injection_corpus --no-run

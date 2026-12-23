@@ -2,30 +2,68 @@
 # (crates/core/src/agent/sandbox/macos.rs). ci.yml's rust job runs on
 # ubuntu-latest, where this module doesn't even compile (cfg(target_os =
 # "macos")) — its tests are silently absent there, so without this workflow
-# they would never actually run in CI. Path-filtered to what it exercises,
-# same pattern as engine-e2e.yml.
+# they would never actually run in CI. Path-filtered like engine-e2e.yml, and
+# it is part of the merge queue so conflicts on these paths are caught before
+# landing.
 name: agent-sandbox-e2e
 
 # Least privilege — read-only (docs/SECURITY_POSTURE.md).
 permissions:
   contents: read
 
+# Always run the lightweight change detector on pull requests and the merge
+# queue; the heavy macOS job is skipped when no matching path changed. A push
+# to main only refreshes the Rust cache and never runs the sandbox tests.
 on:
   pull_request:
-    paths:
-      - "crates/core/src/agent/**"
-      - ".github/workflows/agent-sandbox-e2e.yml"
+  merge_group:
   push:
     branches: [main]
     paths:
-      - "crates/core/src/agent/**"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/agent-sandbox-e2e.yml"
 
 concurrency:
   group: agent-sandbox-e2e-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      sandbox: ${{ steps.filter.outputs.sandbox }}
+      cache: ${{ steps.filter.outputs.cache }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # Merge-group detection diffs the queue base and head commits.
+          fetch-depth: ${{ github.event_name == 'merge_group' && 0 || 1 }}
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          # On merge_group, compare the queue's base with its head rather than
+          # reading only the event's changed-file payload.
+          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
+          filters: |
+            sandbox:
+              - "crates/core/src/agent/**"
+              - ".github/workflows/agent-sandbox-e2e.yml"
+            cache:
+              - "Cargo.lock"
+              - "**/Cargo.toml"
+              - "rust-toolchain"
+              - "rust-toolchain.toml"
+              - ".cargo/config.toml"
+              - ".github/workflows/agent-sandbox-e2e.yml"
+
   agent-sandbox-e2e:
+    needs: changes
+    if: needs.changes.outputs.sandbox == 'true' || (github.event_name == 'push' && needs.changes.outputs.cache == 'true')
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
@@ -38,6 +76,7 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
         with:
           key: ${{ github.event_name == 'pull_request' && github.head_ref || 'base' }}-agent-sandbox-e2e
           # Only `main` writes — see engine-e2e.yml's note (issue #123).
@@ -46,4 +85,9 @@ jobs:
       # openpal-core has no GUI deps (Tauri-free), so unlike ci.yml/
       # engine-e2e.yml's Linux jobs, no webkit/GTK packages are needed here.
       - name: Run the real Seatbelt sandbox tests
+        if: github.event_name != 'push'
         run: cargo test -p openpal-core --lib agent::sandbox -- --nocapture
+
+      - name: Warm the test cache (compile only)
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo test -p openpal-core --lib --no-run

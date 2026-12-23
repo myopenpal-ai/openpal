@@ -28,16 +28,11 @@ permissions:
 # heavy `desktop`/`android` jobs below are skipped by a job-level condition
 # when the notify paths didn't change — a skipped job reports success, so the
 # required checks are always satisfied without taxing unrelated PRs.
+# No `push` trigger: this workflow has no cache to warm, and every main merge
+# has already passed these assertions in the merge queue (issue #226).
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main]
-    paths:
-      - "crates/app/src/notify/**"
-      - "crates/app/src/lib.rs"
-      - "crates/app/Cargo.toml"
-      - "Cargo.lock"
 
 concurrency:
   group: notify-platforms-${{ github.ref }}
@@ -51,9 +46,15 @@ jobs:
       notify: ${{ steps.filter.outputs.notify }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && 0 || 1 }}
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          # On merge_group, compare the queue's base with its head rather than
+          # reading only the event's changed-file payload.
+          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
           filters: |
             notify:
               - "crates/app/src/notify/**"

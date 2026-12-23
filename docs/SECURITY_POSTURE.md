@@ -122,9 +122,11 @@ The moment a **second collaborator with write access** joins:
   queue re-tests each PR against latest `main` anyway, which is what strict
   mode would do at higher cost.
 - **Compile caches share one `base` scope across `push`/`merge_group`/tags**
-  (PR branches get their own scope): keeps the merge queue's builds warm. A PR
-  branch would need to be literally named `base` to collide with `main`'s
-  scope — revisit when adding write-access collaborators.
+  (PR branches get their own scope): keeps the merge queue's builds warm. A
+  `main` push only restores or compiles those caches; it never re-runs the
+  assertion matrix, so a merge is not validated a third time after the queue.
+  A PR branch would need to be literally named `base` to collide with
+  `main`'s scope — revisit when adding write-access collaborators.
 - **Content-addressed model/classifier caches stay unscoped** (keyed by known
   SHA-256 pins): poisoning them corrupts test inputs, never shipped artifacts;
   scoping them would re-download ~400 MB per PR.
