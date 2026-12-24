@@ -411,6 +411,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-workflows.mjs
+      - name: Test workflow failure notifier
+        run: node --test scripts/notify-workflow-failure.test.mjs
       - name: Install pinned actionlint
         env:
           ACTIONLINT_VERSION: 1.7.12
