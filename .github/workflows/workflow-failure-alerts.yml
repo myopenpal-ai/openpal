@@ -1,0 +1,72 @@
+# Surface failures of scheduled and release-adjacent workflows as GitHub issues
+# (issue #228). GitHub sends no notification for red schedules, so a broken
+# nightly/feed can fail for days without anyone seeing it.
+#
+# This is deliberately a separate `workflow_run` workflow, not an extra job in
+# the monitored workflows: it runs only after they finish, has no release
+# environment or release credentials, and cannot delay, cancel or change their
+# conclusion. Its own failure is visible in the Actions tab but leaves the
+# monitored run untouched.
+#
+# One open issue exists per workflow, labelled `ci-alert` and identified by a
+# hidden marker in the body. Failures update it, an eligible success comments
+# and closes it, and cancellations/skipped runs do nothing. Manual
+# `workflow_dispatch` runs are ignored except for publish-update-feeds, which
+# is dispatch-only and would otherwise never be monitored. The rules and
+# deduplication/ordering logic live in scripts/notify-workflow-failure.mjs;
+# scripts/notify-workflow-failure.test.mjs checks this trigger list against
+# that monitor table.
+#
+# The job needs only the default-branch script plus issue/run metadata:
+# contents: read to check out the default branch, actions: read for run/job
+# lists, checks: read for failure annotations, and issues: write to maintain
+# the alert issue. Do not add an environment or release secrets here.
+name: workflow-failure-alerts
+
+on:
+  workflow_run:
+    workflows:
+      - feed-health
+      - engine-update
+      - portable
+      - dependabot-automerge
+      - rolling-nightly
+      - publish-update-feeds
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# One notifier at a time per monitored workflow. Different workflows update
+# separate issues and may run in parallel. Queue rather than cancel; the script
+# also compares run numbers so a late, older completion is ignored.
+concurrency:
+  group: workflow-failure-alerts-${{ github.event.workflow_run.workflow_id }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: open or resolve workflow alert issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: write
+    steps:
+      # workflow_run runs the default branch's copy of this workflow; pin the
+      # checkout to it explicitly so no triggering ref's script can be run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Update the workflow alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/notify-workflow-failure.mjs

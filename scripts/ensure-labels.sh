@@ -64,6 +64,7 @@ labels=(
   "severity/data-loss|b60205|This can destroy or corrupt user data, whatever its priority."
   "philosophy-override|d876e3|Deliberately departs from beginner-first or mono-model. The ticket records why."
   "no-ticket|ededed|Pull request that deliberately has no issue behind it (a revert, or repo bootstrap)."
+  "ci-alert|b60205|Automated alert: a scheduled or release-adjacent workflow is failing. Maintained by workflow-failure-alerts.yml."
 
   # -- release: the PR's version-bump declaration (docs/RELEASING.md). --------
   # Applied automatically by .github/workflows/labeler.yml from the PR title's

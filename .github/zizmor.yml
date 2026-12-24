@@ -10,6 +10,10 @@ rules:
       - dependabot-automerge.yml
       - labeler.yml
       - version-bump-autofix.yml
+      # Also workflow_run, but reads only the API and the default branch's
+      # notifier script; it holds no release secrets, checks out no triggering
+      # ref, and writes only alert issues (issue #228).
+      - workflow-failure-alerts.yml
   # Portable's Rust/npm/browser/engine caches are written only from main (or
   # tag-scoped release keys that PRs cannot seed); see the cache notes in
   # portable.yml and docs/SECURITY_POSTURE.md. Zizmor flags the workflow
