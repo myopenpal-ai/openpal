@@ -106,7 +106,7 @@ notify-rust = "4"
 # enables. All three were already in the lock (winreg through embed-resource),
 # so this only adds edges.
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8"
+tauri-winrt-notification = "0.9"
 winreg = "0.56"
 windows = { version = "0.101", features = ["UI_Notifications"] }
 
