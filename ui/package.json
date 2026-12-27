@@ -18,7 +18,7 @@
     "@tauri-apps/api": "^2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "diff": "^9.0.0",
+    "diff": "^10.0.1",
     "i18next": "^27",
     "katex": "^0.18.2",
     "qrcode": "^1.5.4",
